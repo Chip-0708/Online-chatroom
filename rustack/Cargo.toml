@@ -1,0 +1,15 @@
+[package]
+name = "rustack"
+version = "0.1.0"
+edition = "2021"
+description = "A minimal user-space TCP/IP stack in Rust (course design)"
+license = "MIT"
+
+[dependencies]
+thiserror = "2"
+
+[target.'cfg(windows)'.dependencies]
+wintun-bindings = "=0.7.40"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

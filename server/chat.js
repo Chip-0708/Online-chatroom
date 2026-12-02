@@ -8,14 +8,19 @@ import { ChatError } from './chat-error.js'
 
 export { ChatError } from './chat-error.js'
 
-function credentials(payload) {
+function credentials(payload, { register = false } = {}) {
   const name = typeof payload?.name === 'string' ? payload.name.trim() : ''
   const password = payload?.password
   if (!/^[a-zA-Z0-9_]{3,20}$/.test(name)) {
     throw new ChatError('INVALID_NAME', '账号使用 3–20 位字母、数字或下划线。')
   }
-  if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
-    throw new ChatError('INVALID_PASSWORD', '密码须为 8–128 个字符。')
+  if (register) {
+    if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+      throw new ChatError('INVALID_PASSWORD', '密码须为 8–128 个字符。')
+    }
+  } else if (typeof password !== 'string' || password.length === 0 || password.length > 1024) {
+    // 登录只要求非空：早期创建的短密码账号仍然可以正常登录。
+    throw new ChatError('INVALID_PASSWORD', '请输入密码。')
   }
   return { name, password }
 }
@@ -79,7 +84,7 @@ export function createChat(accounts, models = createModels()) {
       switch (type) {
         case 'register': {
           if (session.user) throw new ChatError('ALREADY_LOGGED_IN', '当前连接已经登录。')
-          const { name, password } = credentials(payload)
+          const { name, password } = credentials(payload, { register: true })
           if (!await accounts.register(name, password)) {
             throw new ChatError('NAME_TAKEN', '这个账号已被注册。')
           }

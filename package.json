@@ -9,9 +9,9 @@
   },
   "scripts": {
     "build": "vite build",
+    "build:gateway": "cargo build --manifest-path rustack/Cargo.toml",
     "server": "node server/index.js",
     "client": "electron .",
-    "local": "node scripts/start-local.js",
     "test": "node --test"
   },
   "dependencies": {

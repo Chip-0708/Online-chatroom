@@ -1,23 +1,44 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { EventEmitter, on, once } from 'node:events'
 import { mkdtemp, rmdir, unlink } from 'node:fs/promises'
-import { createConnection } from 'node:net'
-import { tmpdir } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createChatClient } from '../client/tcp.js'
 import { createChatServer } from '../server/index.js'
+import { createConnection } from '../shared/net.js'
 import { MAX_FRAME_BYTES } from '../shared/frames.js'
 import { PUBLIC_CONVERSATION, privateConversationId } from '../shared/messages.js'
 
 const password = 'course-test-1'
 
-function openClient(port) {
+process.env.RUSTACK_SERVER_IP = '10.0.0.2'
+
+function isElevated() {
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('fltmc', { stdio: 'ignore' })
+      return true
+    } catch {
+      return false
+    }
+  }
+  return typeof process.getuid === 'function' && process.getuid() === 0
+}
+
+// Rustack 网关需要创建 Wintun/TUN；没有权限时整组聊天链路测试跳过。
+const skip = isElevated()
+  ? false
+  : '需要管理员/root：Rustack 网关要创建虚拟网卡'
+
+function openClient(port, ip = '10.0.0.1') {
   const events = []
   const notifications = new EventEmitter()
   const client = createChatClient({
-    host: '127.0.0.1',
-    port,
+    socketOptions: { ip, target: `10.0.0.2:${port}` },
+    requestTimeout: 30_000,
     onEvent(event) {
       events.push(event)
       notifications.emit('event', event)
@@ -30,7 +51,7 @@ function openClient(port) {
     async waitFor(matches, from = 0) {
       const previous = events.slice(from).find(matches)
       if (previous) return previous
-      const signal = AbortSignal.timeout(2500)
+      const signal = AbortSignal.timeout(8000)
       for await (const [event] of on(notifications, 'event', { signal })) {
         if (matches(event)) return event
       }
@@ -40,6 +61,19 @@ function openClient(port) {
 
 function containsMessage(text) {
   return (event) => event.type === 'message' && event.message.text === text
+}
+
+// Windows 上 Wintun 网卡在网关进程退出后还需要一点时间从网络栈消失；
+// 固定 IP 重连前等占位地址释放，避免新一轮配置占位地址冲突。
+async function waitForPlaceholderGone(address, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const present = Object.values(networkInterfaces())
+      .flat()
+      .some((item) => item.family === 'IPv4' && item.address === address)
+    if (!present) return
+    await delay(100)
+  }
 }
 
 function hasOnlineCount(count) {
@@ -52,16 +86,19 @@ async function login(client, name) {
   return response.result
 }
 
-test('三个 TCP 客户端完成注册登录、私聊、群聊及异常断线清理', { timeout: 12_000 }, async (t) => {
+test('三个 Rustack 客户端完成注册登录、私聊、群聊及异常断线清理', { skip, timeout: 60_000 }, async (t) => {
+  const port = 17321
   const server = createChatServer(':memory:')
   t.after(() => server.close())
-  const { port } = await server.listen(0)
-  const [alice, bob, carol, duplicate] = Array.from({ length: 4 }, () => openClient(port))
-  const guests = createConnection({ host: '127.0.0.1', port })
+  await server.listen(port)
+  const [alice, bob, carol, duplicate] = ['10.0.0.1', '10.0.0.3', '10.0.0.4', '10.0.0.5'].map(
+    (ip) => openClient(port, ip),
+  )
+  const guests = createConnection({ ip: '10.0.0.7', target: `10.0.0.2:${port}` })
   guests.on('error', () => {})
   const guestClosed = once(guests, 'close')
-  t.after(() => {
-    for (const client of [alice, bob, carol, duplicate]) client.disconnect()
+  t.after(async () => {
+    await Promise.all([alice, bob, carol, duplicate].map((client) => client.disconnect()))
     guests.destroy()
   })
 
@@ -116,7 +153,8 @@ test('三个 TCP 客户端完成注册登录、私聊、群聊及异常断线清
   assert.deepEqual(await login(duplicate, 'Bob'), bobUser)
 })
 
-test('重启服务端后账号仍可登录', { timeout: 10_000 }, async () => {
+test('重启服务端后账号仍可登录', { skip, timeout: 60_000 }, async () => {
+  const port = 17322
   const directory = await mkdtemp(join(tmpdir(), 'socket-chat-'))
   const path = join(directory, 'accounts.sqlite')
   try {
@@ -124,7 +162,7 @@ test('重启服务端后账号仍可登录', { timeout: 10_000 }, async () => {
     for (const registering of [true, false]) {
       const server = createChatServer(path)
       try {
-        const { port } = await server.listen(0)
+        await server.listen(port)
         const client = openClient(port)
         try {
           if (registering) {
@@ -134,7 +172,7 @@ test('重启服务端后账号仍可登录', { timeout: 10_000 }, async () => {
             assert.deepEqual(await login(client, 'alice'), user)
           }
         } finally {
-          client.disconnect()
+          await client.disconnect()
         }
       } finally {
         await server.close()
@@ -146,7 +184,8 @@ test('重启服务端后账号仍可登录', { timeout: 10_000 }, async () => {
   }
 })
 
-test('AI 分工完成后并行发言，允许部分失败并带上下文继续追问', { timeout: 12_000 }, async (t) => {
+test('AI 分工完成后并行发言，允许部分失败并带上下文继续追问', { skip, timeout: 60_000 }, async (t) => {
+  const port = 17323
   const expertStarted = []
   const summaries = []
   const pendingExperts = Promise.withResolvers()
@@ -168,12 +207,13 @@ test('AI 分工完成后并行发言，允许部分失败并带上下文继续�
   }
   const server = createChatServer(':memory:', { models })
   t.after(() => server.close())
-  const { port } = await server.listen(0)
-  const owner = openClient(port)
-  const peer = openClient(port)
-  t.after(() => { owner.disconnect(); peer.disconnect() })
+  await server.listen(port)
+  const owner = openClient(port, '10.0.0.1')
+  const peer = openClient(port, '10.0.0.3')
+  t.after(async () => { await owner.disconnect(); await peer.disconnect() })
   for (const [client, name] of [[owner, 'Alice'], [peer, 'Bob']]) {
-    assert.equal((await client.request('register', { name, password })).ok, true)
+    const registration = await client.request('register', { name, password })
+    assert.equal(registration.ok, true, registration.message)
     assert.equal((await client.request('ai:catalog')).code, 'LOGIN_REQUIRED')
     await login(client, name)
   }
@@ -208,7 +248,8 @@ test('AI 分工完成后并行发言，允许部分失败并带上下文继续�
   assert.deepEqual(summaries[1].context, { question: payload.question, answer: '汇总：先确认接口契约，再实现。' })
 })
 
-test('助手只响应当前会话的 @，私聊上下文隔离，离线取消待处理私聊', { timeout: 12_000 }, async (t) => {
+test('助手只响应当前会话的 @，私聊上下文隔离，离线取消待处理私聊', { skip, timeout: 60_000 }, async (t) => {
+  const port = 17324
   const calls = []
   const models = {
     catalog: [{ id: 'demo', name: '本地演示', model: '测试', available: true }],
@@ -225,12 +266,15 @@ test('助手只响应当前会话的 @，私聊上下文隔离，离线取消待
   }
   const server = createChatServer(':memory:', { models })
   t.after(() => server.close())
-  const { port } = await server.listen(0)
-  const [alice, bob, carol] = Array.from({ length: 3 }, () => openClient(port))
-  t.after(() => { alice.disconnect(); bob.disconnect(); carol.disconnect() })
+  await server.listen(port)
+  const [alice, bob, carol] = ['10.0.0.1', '10.0.0.3', '10.0.0.4'].map((ip) => openClient(port, ip))
+  t.after(async () => {
+    await Promise.all([alice, bob, carol].map((client) => client.disconnect()))
+  })
   const people = []
   for (const [client, name] of [[alice, 'Alice'], [bob, 'Bob'], [carol, 'Carol']]) {
-    assert.equal((await client.request('register', { name, password })).ok, true)
+    const registration = await client.request('register', { name, password })
+    assert.equal(registration.ok, true, registration.message)
     people.push(await login(client, name))
   }
   const [aliceUser, bobUser] = people
@@ -269,7 +313,8 @@ test('助手只响应当前会话的 @，私聊上下文隔离，离线取消待
   assert.equal(calls[2].signal.aborted, true)
 })
 
-test('停止 AI 协作会取消模型请求并保留连接', { timeout: 12_000 }, async (t) => {
+test('停止 AI 协作会取消模型请求并保留连接', { skip, timeout: 60_000 }, async (t) => {
+  const port = 17325
   let signal
   const models = {
     catalog: [{ id: 'demo', name: '本地演示', model: '测试', available: true }],
@@ -283,10 +328,11 @@ test('停止 AI 协作会取消模型请求并保留连接', { timeout: 12_000 }
   }
   const server = createChatServer(':memory:', { models })
   t.after(() => server.close())
-  const { port } = await server.listen(0)
+  await server.listen(port)
   const client = openClient(port)
-  t.after(() => client.disconnect())
-  assert.equal((await client.request('register', { name: 'Alice', password })).ok, true)
+  t.after(async () => { await client.disconnect() })
+  const registration = await client.request('register', { name: 'Alice', password })
+  assert.equal(registration.ok, true, registration.message)
   await login(client, 'Alice')
   const base = { provider: 'demo', role: '分析' }
   const result = await client.request('ai:start', {
@@ -300,4 +346,46 @@ test('停止 AI 协作会取消模型请求并保留连接', { timeout: 12_000 }
   assert.equal(signal.aborted, true)
   assert.equal((await client.request('send', { to: null, text: '连接正常' })).ok, true)
   assert.equal(client.events.some((event) => event.runId === runId && event.nodeId), false)
+})
+
+test('Rustack 断线重连 10 次与双客户端同时在线', { skip, timeout: 180_000 }, async (t) => {
+  const port = 17326
+  const server = createChatServer(':memory:')
+  t.after(() => server.close())
+  await server.listen(port)
+
+  for (let round = 1; round <= 10; round += 1) {
+    const client = openClient(port, '10.0.0.1')
+    try {
+      if (round === 1) {
+        const registration = await client.request('register', { name: 'ReconnUser', password })
+        assert.equal(registration.ok, true, registration.message)
+      }
+      await login(client, 'ReconnUser')
+      const text = `reconnect-${round}`
+      assert.equal((await client.request('send', { to: null, text })).ok, true)
+      const event = await client.waitFor(containsMessage(text))
+      assert.equal(event.message.sender.name, 'ReconnUser')
+    } finally {
+      await client.disconnect()
+    }
+    await waitForPlaceholderGone('192.0.2.1')
+    await delay(200)
+  }
+
+  const alice = openClient(port, '10.0.0.1')
+  const bob = openClient(port, '10.0.0.3')
+  t.after(async () => { await alice.disconnect(); await bob.disconnect() })
+  assert.equal((await alice.request('register', { name: 'TwinA', password })).ok, true)
+  await login(alice, 'TwinA')
+  assert.equal((await bob.request('register', { name: 'TwinB', password })).ok, true)
+  await login(bob, 'TwinB')
+
+  const fromAlice = 'hello-from-alice'
+  assert.equal((await alice.request('send', { to: null, text: fromAlice })).ok, true)
+  assert.equal((await bob.waitFor(containsMessage(fromAlice))).message.sender.name, 'TwinA')
+
+  const fromBob = 'hello-from-bob'
+  assert.equal((await bob.request('send', { to: null, text: fromBob })).ok, true)
+  assert.equal((await alice.waitFor(containsMessage(fromBob))).message.sender.name, 'TwinB')
 })

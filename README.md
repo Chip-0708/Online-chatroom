@@ -1,18 +1,10 @@
 # TCP 桌面聊天室
 
-基于 Node.js TCP Socket 的多人聊天室，客户端使用 Electron 和 Vue 3。支持账号注册登录、公共群聊、一对一私聊、在线列表和异常断线清理。
+基于自研 Rustack 协议栈的多人聊天室，客户端使用 Electron 和 Vue 3。支持账号注册登录、公共群聊、一对一私聊、在线列表和异常断线清理。
 
-## 当前进度与 TCP 交接
+## 传输层
 
-**本次已完成**。多 AI 协作室、角色与模型设置、私聊小火人、公共群聊助手，以及这些功能的应用层消息和测试。现阶段使用 Node.js `node:net` 建立连接，由操作系统的 TCP 协议栈传输。现有的长度前缀帧负责在字节流里划分 JSON 消息，供当前联调和演示使用。
-
-**待 TCP 组员完成**。
-
-| 待办 | 涉及位置与对接要求 |
-| --- | --- |
-| 实现课程要求的自研 TCP 协议 | TCP 组员负责协议设计、客户端与服务端实现以及独立验证。连接状态、序号与确认、重传等行为按课程要求和组内方案确定。 |
-| 接入新的传输层 | 替换 `client/tcp.js` 和 `server/index.js` 中使用 `node:net` 的连接及收发适配。根据新协议决定是否复用 `shared/frames.js` 的长度前缀。若监听或探活方式改变，同步更新 `scripts/start-local.js`。 |
-| 联调真人聊天与 AI 功能 | 复用 `server/chat.js` 的会话入口及 `server/ai-*.js` 的 AI 逻辑。新传输层需能交付完整的应用层消息、保留请求回执与异步事件，并在断线时触发会话清理。切换后重新验证群聊、私聊隔离、AI 回发和断线取消。 |
+聊天室使用内嵌的自研 Rustack 协议栈（源码在 `rustack/`）承载客户端与服务端连接；内核 TCP 版本的代码保存在远程仓库的单独分支。应用层协议仍是 `shared/frames.js` 的 4 字节长度前缀 JSON 帧，请求回执、在线状态、断线清理和 AI 异步事件的行为不变。
 
 ## AI 功能
 
@@ -42,33 +34,47 @@ Copy-Item .env.example .env
 
 ## 在 Windows 上运行
 
-### 一键启动
+准备 Node.js 24 和 Rust 工具链。Rustack 需要创建虚拟网卡，服务端和客户端都要在管理员终端运行（Linux 用 root）。首次启动客户端时可能需要联网下载 Electron 运行时。
 
 ```powershell
 npm.cmd ci
 npm.cmd run build
-npm.cmd run local
-```
-
-`local` 会在本机启动后台服务并打开 Electron 客户端。已有兼容当前应用层消息的服务时会复用它，每次执行都可以打开一个独立客户端窗口。后台日志保存在 `data/server.stdout.log` 和 `data/server.stderr.log`。
-
-### 分别启动服务端和客户端
-
-准备 Node.js 24，在项目目录运行以下命令。首次启动客户端时可能需要联网下载 Electron 运行时。
-
-```powershell
-npm.cmd ci
-npm.cmd run build
+npm.cmd run build:gateway
 npm.cmd run server
 ```
 
-保留服务端窗口。另开三个 PowerShell 窗口，在每个窗口的项目目录运行下面的命令。
+保留服务端窗口（虚拟网络 `10.0.0.2:7000`）。另开管理员 PowerShell 窗口，在项目目录启动客户端：
 
 ```powershell
 npm.cmd run client
 ```
 
-默认地址为 `127.0.0.1:7000`。要更换端口，在服务端和各客户端终端设置同一个 `$env:CHAT_PORT`。服务端使用 `data/accounts.sqlite` 保存账号。聊天消息只保留在当前登录会话的界面中。
+同一台机器开多个客户端时，客户端会自动选择空闲的虚拟 IP 和对应占位地址；也可以显式设置 `$env:RUSTACK_IP`（例如 `10.0.0.1`、`10.0.0.3`）。要更换端口，在服务端和所有客户端终端设置同一个 `$env:CHAT_PORT`。服务端使用 `data/accounts.sqlite` 保存账号。聊天消息只保留在当前登录会话的界面中。
+
+## 使用 Rustack
+
+聊天室内置了自研用户态 TCP/IP 协议栈（源码在 `rustack/`），客户端与服务端的所有连接都由它承载。网关需要创建虚拟网卡（Windows 的 Wintun / Linux 的 TUN），因此要以管理员（Windows）或 root（Linux）运行。
+
+先构建内嵌网关（首次或修改 Rustack 后执行）：
+
+```powershell
+npm run build:gateway
+```
+
+在管理员终端启动服务端，它会在虚拟网络 `10.0.0.2:7000` 上监听：
+
+```powershell
+npm run server
+```
+
+另开管理员终端启动客户端；同一台机器多开时，客户端会自动选择空闲的虚拟 IP 和对应占位地址，也可以显式设置 `RUSTACK_IP`（例如 `10.0.0.1`、`10.0.0.3`）。Linux 上以 root 执行同样的命令。
+
+```powershell
+$env:RUSTACK_IP = "10.0.0.1"
+npm run client
+```
+
+客户端目标默认是 `RUSTACK_SERVER_IP:CHAT_PORT`（`10.0.0.2:7000`）；网关路径默认是 `rustack/target/debug/rustack-chat-gateway(.exe)`，可用 `RUSTACK_GATEWAY` 覆盖。
 
 ## 三客户端验收
 
@@ -83,16 +89,18 @@ npm.cmd run client
 npm.cmd test
 ```
 
-测试覆盖 TCP 拆包与粘包、跨字节块的 UTF-8 字符、坏帧隔离、账号和真人聊天流程，并验证 AI 并行分支、部分失败、继续追问、取消请求、@ 触发与私聊隔离。集成测试使用临时端口，AI 测试使用可控的模拟模型。
+测试覆盖 TCP 拆包与粘包、跨字节块的 UTF-8 字符、坏帧隔离、账号和真人聊天流程，并验证 AI 并行分支、部分失败、继续追问、取消请求、@ 触发与私聊隔离。聊天链路走 Rustack，需要管理员/root（创建虚拟网卡），普通权限下自动跳过；纯逻辑测试不需要权限。AI 测试使用可控的模拟模型。
 
 ## 代码入口
 
 | 位置 | 职责 |
 |---|---|
 | `client/App.vue` | 登录、会话列表、在线用户和聊天界面 |
-| `client/main.js` 和 `client/tcp.js` | Electron 进程通信和客户端 TCP 连接 |
+| `client/main.js` 和 `client/tcp.js` | Electron 进程通信和客户端连接 |
+| `shared/net.js` 和 `shared/net/rustack/` | 传输层入口：内核 TCP 或 Rustack 子进程网关 |
 | `shared/frames.js` | 共享编解码和每条连接独立的拆帧状态 |
-| `server/index.js` 和 `server/chat.js` | TCP 连接管理、账号会话、消息投递和在线状态 |
+| `server/index.js` 和 `server/chat.js` | 连接管理、账号会话、消息投递和在线状态 |
+| `rustack/` | 内嵌的自研 TCP/IP 协议栈与聊天网关 |
 | `server/ai-team.js` | 角色分工、并行执行、汇总和取消 |
 | `server/ai-assistants.js` | @ 触发、上下文隔离及短时回复 |
 | `server/ai-models.js` | DeepSeek、GLM、豆包和本地演示适配 |
