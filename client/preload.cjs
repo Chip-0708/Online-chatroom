@@ -5,6 +5,9 @@ contextBridge.exposeInMainWorld('chat', {
   login: (credentials) => ipcRenderer.invoke('chat:login', credentials),
   send: (message) => ipcRenderer.invoke('chat:send', message),
   logout: () => ipcRenderer.invoke('chat:logout'),
+  aiCatalog: () => ipcRenderer.invoke('chat:ai:catalog'),
+  startAi: (round) => ipcRenderer.invoke('chat:ai:start', round),
+  stopAi: (runId) => ipcRenderer.invoke('chat:ai:stop', { runId }),
   onEvent(callback) {
     const listener = (_event, data) => callback(data)
     ipcRenderer.on('chat:event', listener)

@@ -11,6 +11,7 @@
     "build": "vite build",
     "server": "node server/index.js",
     "client": "electron .",
+    "local": "node scripts/start-local.js",
     "test": "node --test"
   },
   "dependencies": {

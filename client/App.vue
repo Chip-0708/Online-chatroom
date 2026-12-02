@@ -1,6 +1,8 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { PUBLIC_CONVERSATION, privateConversationId } from '../shared/messages.js'
+import { AI_CONVERSATION, ASSISTANT_BUBBLE_MS, SOCIAL_ASSISTANTS } from '../shared/ai.js'
+import AiRoom from './AiRoom.vue'
 
 const user = ref(null)
 const users = ref([])
@@ -10,6 +12,15 @@ const drafts = reactive(new Map())
 const sendErrors = reactive(new Map())
 const selected = ref(PUBLIC_CONVERSATION)
 const messageList = ref(null)
+const composer = ref(null)
+const aiRoom = ref(null)
+const providers = ref([])
+const catalogError = ref('')
+const assistantProvider = ref('demo')
+const assistantBubbles = reactive(new Map())
+const assistantNotices = reactive(new Map())
+const bubbleTimers = new Map()
+const noticeTimers = new Map()
 const name = ref('')
 const password = ref('')
 const registering = ref(false)
@@ -26,6 +37,8 @@ const peerOnline = computed(() => (
   activeChat.value.peer && users.value.some((person) => person.id === activeChat.value.peer.id)
 ))
 const currentMessages = computed(() => messages.get(selected.value) ?? [])
+const assistant = computed(() => SOCIAL_ASSISTANTS[activeChat.value.peer ? 'private' : 'public'])
+const visibleBubble = computed(() => assistantBubbles.get(selected.value))
 const draft = computed({
   get: () => drafts.get(selected.value) ?? '',
   set: (value) => drafts.set(selected.value, value),
@@ -39,6 +52,15 @@ function resetSession() {
   messages.clear()
   drafts.clear()
   sendErrors.clear()
+  for (const timers of [bubbleTimers, noticeTimers]) {
+    for (const timer of timers.values()) clearTimeout(timer)
+    timers.clear()
+  }
+  assistantBubbles.clear()
+  assistantNotices.clear()
+  providers.value = []
+  catalogError.value = ''
+  assistantProvider.value = 'demo'
   selected.value = PUBLIC_CONVERSATION
   registering.value = false
   authNotice.value = ''
@@ -47,6 +69,33 @@ function resetSession() {
 function rememberPrivateChat(peer, id = privateConversationId(user.value.id, peer.id)) {
   if (!privateChats.has(id)) privateChats.set(id, { id, name: peer.name, peer })
   return id
+}
+
+function dismissBubble(id) {
+  clearTimeout(bubbleTimers.get(id))
+  bubbleTimers.delete(id)
+  assistantBubbles.delete(id)
+}
+
+function handleAssistant(event) {
+  const { conversationId: id, status } = event
+  if (event.privateNotice) {
+    clearTimeout(noticeTimers.get(id))
+    assistantNotices.set(id, event.text)
+    noticeTimers.set(id, setTimeout(() => {
+      assistantNotices.delete(id)
+      noticeTimers.delete(id)
+    }, 5000))
+    return
+  }
+  if (status === 'dismissed') {
+    if (assistantBubbles.get(id)?.id === event.id) dismissBubble(id)
+    return
+  }
+  if (status !== 'running' && assistantBubbles.get(id)?.id !== event.id) return
+  clearTimeout(bubbleTimers.get(id))
+  assistantBubbles.set(id, event)
+  bubbleTimers.set(id, setTimeout(() => dismissBubble(id), status === 'running' ? 45_000 : ASSISTANT_BUBBLE_MS))
 }
 
 function handleEvent(event) {
@@ -61,6 +110,10 @@ function handleEvent(event) {
     const conversation = messages.get(message.conversationId)
     if (conversation) conversation.push(message)
     else messages.set(message.conversationId, [message])
+  } else if (event.type === 'ai:round') {
+    aiRoom.value?.receive(event)
+  } else if (event.type === 'ai:assistant' && user.value) {
+    handleAssistant(event)
   } else if (event.type === 'disconnected' && user.value) {
     resetSession()
     authNotice.value = '连接已断开，请重新登录。'
@@ -70,7 +123,12 @@ function handleEvent(event) {
 onMounted(() => {
   unsubscribe = window.chat.onEvent(handleEvent)
 })
-onUnmounted(() => unsubscribe?.())
+onUnmounted(() => {
+  unsubscribe?.()
+  for (const timers of [bubbleTimers, noticeTimers]) {
+    for (const timer of timers.values()) clearTimeout(timer)
+  }
+})
 
 watch([selected, () => currentMessages.value.length], async ([id], [previousId]) => {
   const list = messageList.value
@@ -107,6 +165,7 @@ async function submitAuth() {
       else {
         user.value = response.result
         password.value = ''
+        void loadCatalog(user.value)
       }
     }
   } catch {
@@ -114,6 +173,36 @@ async function submitAuth() {
   } finally {
     authBusy.value = false
   }
+}
+
+async function loadCatalog(account) {
+  try {
+    const response = await window.chat.aiCatalog()
+    if (user.value !== account) return
+    if (!response.ok) {
+      catalogError.value = response.message
+      return
+    }
+    providers.value = response.result.providers
+    assistantProvider.value = response.result.defaultAssistant
+  } catch {
+    if (user.value === account) catalogError.value = '无法读取模型配置，请重新登录。'
+  }
+}
+
+function insertMention() {
+  const field = composer.value
+  const mention = assistant.value.mention
+  const start = field.selectionStart ?? draft.value.length
+  const end = field.selectionEnd ?? start
+  const prefix = draft.value.slice(0, start)
+  const addition = (prefix && !/\s$/.test(prefix) ? ' ' : '') + mention + ' '
+  if (prefix.length + addition.length + draft.value.length - end > 2000) return
+  draft.value = prefix + addition + draft.value.slice(end)
+  void nextTick(() => {
+    field.focus()
+    field.setSelectionRange(start + addition.length, start + addition.length)
+  })
 }
 
 async function logout() {
@@ -129,7 +218,7 @@ async function sendMessage() {
   sending.value = true
   sendErrors.delete(id)
   try {
-    const response = await window.chat.send({ to: peer?.id ?? null, text })
+    const response = await window.chat.send({ to: peer?.id ?? null, text, assistantProvider: assistantProvider.value })
     if (user.value !== account) return
     if (!response.ok) sendErrors.set(id, response.message)
     else if (drafts.get(id) === text) drafts.delete(id)
@@ -198,6 +287,15 @@ function onComposerKeydown(event) {
           </button>
         </section>
 
+        <section class="nav-section">
+          <h2>协作</h2>
+          <button type="button" class="nav-row ai-nav" :class="{ selected: selected === AI_CONVERSATION }"
+            :aria-current="selected === AI_CONVERSATION ? 'true' : undefined" @click="selected = AI_CONVERSATION">
+            <span class="nav-icon" aria-hidden="true">✦</span>
+            <span class="nav-name">多 AI 协作室</span>
+          </button>
+        </section>
+
         <section v-if="privateChats.size" class="nav-section">
           <h2>私聊</h2>
           <button
@@ -230,7 +328,9 @@ function onComposerKeydown(event) {
       </div>
     </aside>
 
-    <section class="conversation" aria-labelledby="conversation-title">
+    <AiRoom ref="aiRoom" v-show="selected === AI_CONVERSATION" :user-id="user.id" :providers="providers" :catalog-error="catalogError" />
+
+    <section v-show="selected !== AI_CONVERSATION" class="conversation" aria-labelledby="conversation-title">
       <header class="conversation-header">
         <div class="conversation-heading">
           <span v-if="!activeChat.peer" class="channel-mark" aria-hidden="true">#</span>
@@ -264,16 +364,42 @@ function onComposerKeydown(event) {
         </article>
       </div>
 
+      <Transition name="assistant-pop">
+        <section v-if="visibleBubble" :key="visibleBubble.id" class="assistant-bubble"
+          :class="'assistant-' + visibleBubble.kind" aria-live="polite">
+          <span class="assistant-icon" aria-hidden="true">{{ assistant.icon }}</span>
+          <div class="assistant-content">
+            <div class="assistant-heading">
+              <strong>{{ assistant.name }}</strong>
+              <span>{{ visibleBubble.model }}</span>
+            </div>
+            <p v-if="visibleBubble.status === 'running'">正在回复…</p>
+            <p v-else>{{ visibleBubble.text }}</p>
+          </div>
+          <button class="ai-text-button assistant-close" type="button" aria-label="关闭助手气泡"
+            @click="dismissBubble(selected)">×</button>
+        </section>
+      </Transition>
+
       <form class="composer" @submit.prevent="sendMessage">
         <p v-if="sendErrors.has(selected)" role="alert" class="error-text">{{ sendErrors.get(selected) }}</p>
+        <p v-if="assistantNotices.has(selected)" role="status" class="notice-text assistant-notice">{{ assistantNotices.get(selected) }}</p>
         <div class="composer-box">
           <textarea
-            v-model="draft" rows="2" maxlength="2000" aria-label="消息内容"
+            ref="composer" v-model="draft" rows="2" maxlength="2000" aria-label="消息内容"
             :placeholder="activeChat.peer ? '发送私聊消息' : '发送到公共聊天室'"
             @keydown="onComposerKeydown"
           ></textarea>
           <div class="composer-actions">
-            <span class="keyboard-hint">Enter 发送 · Shift + Enter 换行</span>
+            <div class="assistant-controls">
+              <button type="button" class="assistant-trigger" @click="insertMention">{{ assistant.mention }}</button>
+              <select v-if="providers.length" v-model="assistantProvider" aria-label="聊天助手模型"
+                :title="assistantProvider === 'demo' ? '本地规则演示' : '发送 @ 时会把本会话的近期消息交给所选云端模型'">
+                <option v-for="provider in providers" :key="provider.id" :value="provider.id" :disabled="!provider.available">
+                  {{ provider.name }}{{ provider.available ? '' : ' · 未配置' }}
+                </option>
+              </select>
+            </div>
             <button type="submit" class="primary-button" :disabled="!draft.trim() || sending">发送</button>
           </div>
         </div>

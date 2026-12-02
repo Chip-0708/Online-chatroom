@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { PUBLIC_CONVERSATION, privateConversationId } from '../shared/messages.js'
 
-export class ChatError extends Error {
-  constructor(code, message) {
-    super(message)
-    this.code = code
-  }
-}
+import { createChatAssistants } from './ai-assistants.js'
+import { createModels } from './ai-models.js'
+import { createTeamChat } from './ai-team.js'
+import { ChatError } from './chat-error.js'
+
+export { ChatError } from './chat-error.js'
 
 function credentials(payload) {
   const name = typeof payload?.name === 'string' ? payload.name.trim() : ''
@@ -20,8 +20,10 @@ function credentials(payload) {
   return { name, password }
 }
 
-export function createChat(accounts) {
+export function createChat(accounts, models = createModels()) {
   const online = new Map()
+  const assistants = createChatAssistants(models)
+  const team = createTeamChat(models)
 
   function publishPresence() {
     const users = Array.from(online.values(), (session) => session.user)
@@ -63,8 +65,13 @@ export function createChat(accounts) {
         sentAt: new Date().toISOString(),
       },
     }
-    const recipients = recipient ? [session, recipient] : online.values()
-    for (const target of recipients) target.send(event)
+    const participants = recipient ? [session, recipient] : [session]
+    function broadcast(update) {
+      const recipients = recipient ? participants : online.values()
+      for (const target of recipients) if (target.isOpen()) target.send(update)
+    }
+    broadcast(event)
+    assistants.record(event.message, participants, broadcast, payload.assistantProvider ?? 'demo')
   }
 
   return {
@@ -90,11 +97,18 @@ export function createChat(accounts) {
 
           session.user = user
           online.set(user.id, session)
+          assistants.connect(session)
           publishPresence()
           return user
         }
         case 'send':
+        case 'ai:catalog':
+        case 'ai:start':
+        case 'ai:stop':
           if (!session.user) throw new ChatError('LOGIN_REQUIRED', '请先登录。')
+          if (type === 'ai:catalog') return { providers: models.catalog, defaultAssistant: models.defaultAssistant }
+          if (type === 'ai:start') return team.start(session, payload)
+          if (type === 'ai:stop') return team.stop(session, payload?.runId)
           publishMessage(session, payload)
           return null
         default:
@@ -105,6 +119,8 @@ export function createChat(accounts) {
     disconnect(session) {
       if (session.user && online.get(session.user.id) === session) {
         online.delete(session.user.id)
+        team.disconnect(session)
+        assistants.disconnect(session)
         publishPresence()
       }
     },

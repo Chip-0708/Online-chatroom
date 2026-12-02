@@ -41,7 +41,7 @@ export function createChatClient({ host, port, onEvent = () => {} }) {
 
   return {
     request(type, payload) {
-      if (type === 'send' && (!active || active.socket.destroyed)) {
+      if ((type === 'send' || type.startsWith('ai:')) && (!active || active.socket.destroyed)) {
         return Promise.resolve({ ok: false, message: '连接已断开，请重新登录。' })
       }
       const requestId = randomUUID()

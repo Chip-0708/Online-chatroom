@@ -1,0 +1,6 @@
+export class ChatError extends Error {
+  constructor(code, message) {
+    super(message)
+    this.code = code
+  }
+}

@@ -13,7 +13,7 @@ async function openChatWindow() {
   }
 
   const window = new BrowserWindow({
-    title: 'TCP 聊天室',
+    title: 'TCP 聊天室 · AI 协作',
     width: 1000,
     height: 700,
     minWidth: 410,
@@ -37,7 +37,7 @@ async function openChatWindow() {
     },
   })
 
-  for (const action of ['register', 'login', 'send', 'logout']) {
+  for (const action of ['register', 'login', 'send', 'logout', 'ai:catalog', 'ai:start', 'ai:stop']) {
     ipcMain.handle(`chat:${action}`, (event, payload) => {
       if (event.sender !== contents || event.senderFrame !== contents.mainFrame) {
         throw new Error('无效的客户端操作')

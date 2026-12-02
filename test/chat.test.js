@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { EventEmitter, once } from 'node:events'
+import { EventEmitter, on, once } from 'node:events'
 import { mkdtemp, rmdir, unlink } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -31,8 +31,7 @@ function openClient(port) {
       const previous = events.slice(from).find(matches)
       if (previous) return previous
       const signal = AbortSignal.timeout(2500)
-      for (;;) {
-        const [event] = await once(notifications, 'event', { signal })
+      for await (const [event] of on(notifications, 'event', { signal })) {
         if (matches(event)) return event
       }
     },
@@ -145,4 +144,160 @@ test('重启服务端后账号仍可登录', { timeout: 10_000 }, async () => {
     await unlink(path)
     await rmdir(directory)
   }
+})
+
+test('AI 分工完成后并行发言，允许部分失败并带上下文继续追问', { timeout: 12_000 }, async (t) => {
+  const expertStarted = []
+  const summaries = []
+  const pendingExperts = Promise.withResolvers()
+  const models = {
+    catalog: [{ id: 'demo', name: '本地演示', model: '测试', available: true }],
+    defaultAssistant: 'demo',
+    async complete(_provider, { input, signal }) {
+      if (input.experts) return '{"tasks":["接口契约","验收计划"]}'
+      if (input.assignment) {
+        expertStarted.push(input)
+        await pendingExperts.promise
+        signal.throwIfAborted()
+        if (input.assignment === '验收计划') throw new Error('模拟模型失败')
+        return '由两组先确认接口，再开始并行实现。'
+      }
+      summaries.push(input)
+      return '汇总：先确认接口契约，再实现。'
+    },
+  }
+  const server = createChatServer(':memory:', { models })
+  t.after(() => server.close())
+  const { port } = await server.listen(0)
+  const owner = openClient(port)
+  const peer = openClient(port)
+  t.after(() => { owner.disconnect(); peer.disconnect() })
+  for (const [client, name] of [[owner, 'Alice'], [peer, 'Bob']]) {
+    assert.equal((await client.request('register', { name, password })).ok, true)
+    assert.equal((await client.request('ai:catalog')).code, 'LOGIN_REQUIRED')
+    await login(client, name)
+  }
+  assert.deepEqual((await owner.request('ai:catalog')).result.providers, models.catalog)
+  const host = { name: '主持人', role: '协调', provider: 'demo' }
+  const experts = [{ name: '接口专家', role: '接口', provider: 'demo' }, { name: '测试专家', role: '测试', provider: 'demo' }]
+  const payload = { host, experts, question: '四个人如何分工？' }
+  assert.equal((await owner.request('ai:start', { ...payload, experts: [experts[0]] })).code, 'INVALID_PROFILE')
+  const result = await owner.request('ai:start', payload)
+  assert.equal(result.ok, true)
+  const { runId } = result.result
+  const matches = (event) => event.type === 'ai:round' && event.runId === runId
+  const initial = await owner.waitFor((event) => matches(event) && event.nodes)
+  assert.deepEqual(initial.nodes.map(({ stage }) => stage), ['plan', 'expert', 'expert', 'summary'])
+  const [plan, first, second, summary] = initial.nodes
+  assert.deepEqual(first.dependsOn, [plan.id])
+  assert.deepEqual(summary.dependsOn, [first.id, second.id])
+  await owner.waitFor((event) => matches(event) && event.nodeId === second.id && event.status === 'running')
+  assert.deepEqual(expertStarted.map(({ assignment }) => assignment), ['接口契约', '验收计划'])
+  assert.equal(summaries.length, 0)
+  assert.equal((await owner.request('ai:start', payload)).code, 'AI_BUSY')
+  assert.equal((await peer.request('ai:stop', { runId })).ok, true)
+  pendingExperts.resolve()
+  await owner.waitFor((event) => matches(event) && event.nodeId === second.id && event.status === 'error')
+  await owner.waitFor((event) => matches(event) && !event.nodeId && event.status === 'done')
+  assert.equal(summaries[0].opinions[1].unavailable, true)
+  assert.equal(peer.events.some(matches), false)
+  assert.equal((await peer.request('ai:start', { ...payload, previousRunId: runId })).code, 'INVALID_ROUND')
+  const follow = await owner.request('ai:start', { ...payload, question: '如果只剩三天？', previousRunId: runId })
+  assert.equal(follow.ok, true)
+  await owner.waitFor((event) => event.runId === follow.result.runId && !event.nodeId && event.status === 'done')
+  assert.deepEqual(summaries[1].context, { question: payload.question, answer: '汇总：先确认接口契约，再实现。' })
+})
+
+test('助手只响应当前会话的 @，私聊上下文隔离，离线取消待处理私聊', { timeout: 12_000 }, async (t) => {
+  const calls = []
+  const models = {
+    catalog: [{ id: 'demo', name: '本地演示', model: '测试', available: true }],
+    defaultAssistant: 'demo',
+    complete(_provider, { input, signal }) {
+      calls.push({ input, signal })
+      if (input.instruction === '稍等') {
+        return new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+      }
+      return Promise.resolve('助手回复')
+    },
+  }
+  const server = createChatServer(':memory:', { models })
+  t.after(() => server.close())
+  const { port } = await server.listen(0)
+  const [alice, bob, carol] = Array.from({ length: 3 }, () => openClient(port))
+  t.after(() => { alice.disconnect(); bob.disconnect(); carol.disconnect() })
+  const people = []
+  for (const [client, name] of [[alice, 'Alice'], [bob, 'Bob'], [carol, 'Carol']]) {
+    assert.equal((await client.request('register', { name, password })).ok, true)
+    people.push(await login(client, name))
+  }
+  const [aliceUser, bobUser] = people
+  const privateId = privateConversationId(aliceUser.id, bobUser.id)
+  const assistant = (kind, status) => (event) => event.type === 'ai:assistant' && event.kind === kind && event.status === status
+  async function send(client, to, text) {
+    assert.equal((await client.request('send', { to, text })).ok, true)
+  }
+  await send(alice, null, '公开话题')
+  await send(alice, bobUser.id, '私聊话题')
+  await send(bob, aliceUser.id, '这周交实验报告')
+  await send(alice, null, '@小火人 不匹配会话')
+  await send(alice, bobUser.id, '小火人和 @群聊助手 不会触发')
+  assert.equal(calls.length, 0)
+
+  await send(alice, bobUser.id, '@小火人 接个梗')
+  const [a, b] = await Promise.all([alice, bob].map((client) => client.waitFor(assistant('private', 'done'))))
+  assert.deepEqual(a, b)
+  assert.equal(b.conversationId, privateId)
+  assert.equal(carol.events.some(assistant('private', 'running')), false)
+  assert.equal(calls[0].input.instruction, '接个梗')
+  assert.deepEqual(calls[0].input.recent.map(({ text }) => text), [
+    '私聊话题', '这周交实验报告', '小火人和 @群聊助手 不会触发',
+  ])
+
+  await send(carol, null, '@群聊助手 总结')
+  const groupReplies = await Promise.all([alice, bob, carol].map((client) => client.waitFor(assistant('public', 'done'))))
+  assert.ok(groupReplies.every((reply) => reply.id === groupReplies[0].id && reply.conversationId === PUBLIC_CONVERSATION))
+  assert.ok(calls[1].input.recent.some(({ text }) => text === '公开话题'))
+  assert.equal(calls[1].input.recent.some(({ text }) => text === '私聊话题'), false)
+
+  await send(bob, aliceUser.id, '@小火人 稍等')
+  await alice.waitFor((event) => assistant('private', 'running')(event) && event.id !== a.id)
+  bob.disconnect()
+  await alice.waitFor(assistant('private', 'dismissed'))
+  assert.equal(calls[2].signal.aborted, true)
+})
+
+test('停止 AI 协作会取消模型请求并保留连接', { timeout: 12_000 }, async (t) => {
+  let signal
+  const models = {
+    catalog: [{ id: 'demo', name: '本地演示', model: '测试', available: true }],
+    defaultAssistant: 'demo',
+    complete(_provider, call) {
+      signal = call.signal
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    },
+  }
+  const server = createChatServer(':memory:', { models })
+  t.after(() => server.close())
+  const { port } = await server.listen(0)
+  const client = openClient(port)
+  t.after(() => client.disconnect())
+  assert.equal((await client.request('register', { name: 'Alice', password })).ok, true)
+  await login(client, 'Alice')
+  const base = { provider: 'demo', role: '分析' }
+  const result = await client.request('ai:start', {
+    question: '测试停止', host: { ...base, name: '甲' }, experts: [{ ...base, name: '乙' }, { ...base, name: '丙' }],
+  })
+  assert.ok(result.ok)
+  const { runId } = result.result
+  assert.ok(signal)
+  assert.equal((await client.request('ai:stop', { runId })).ok, true)
+  await client.waitFor((event) => event.runId === runId && event.status === 'cancelled')
+  assert.equal(signal.aborted, true)
+  assert.equal((await client.request('send', { to: null, text: '连接正常' })).ok, true)
+  assert.equal(client.events.some((event) => event.runId === runId && event.nodeId), false)
 })

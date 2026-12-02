@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,9 +7,9 @@ import { createFrameDecoder, encodeFrame } from '../shared/frames.js'
 import { ChatError, createChat } from './chat.js'
 import { openAccounts } from './accounts.js'
 
-export function createChatServer(databasePath) {
+export function createChatServer(databasePath, { models } = {}) {
   const accounts = openAccounts(databasePath)
-  const chat = createChat(accounts)
+  const chat = createChat(accounts, models)
   const connections = new Map()
   const server = createServer((socket) => {
     socket.setNoDelay(true)
@@ -89,6 +89,7 @@ export function createChatServer(databasePath) {
 }
 
 async function main() {
+  if (existsSync('.env')) process.loadEnvFile('.env')
   const databasePath = resolve(process.env.CHAT_DB ?? 'data/accounts.sqlite')
   const host = process.env.CHAT_HOST ?? '127.0.0.1'
   const port = Number(process.env.CHAT_PORT ?? 7000)
