@@ -1,0 +1,285 @@
+<script setup>
+import { computed, nextTick, ref, watch } from 'vue'
+import { makeTeam, MAX_EXPERTS, MIN_EXPERTS } from '../shared/ai.js'
+import AiNode from './AiNode.vue'
+import AiProfile from './AiProfile.vue'
+
+const props = defineProps({
+  userId: { type: String, required: true },
+  providers: { type: Array, required: true },
+  catalogError: { type: String, default: '' },
+})
+
+const team = ref(null)
+const editing = ref(null)
+const dialog = ref(null)
+const editorError = ref('')
+const rounds = ref([])
+const currentId = ref('')
+const question = ref('')
+const composer = ref(null)
+const body = ref(null)
+const summary = ref(null)
+const busy = ref(false)
+const stopping = ref(false)
+const error = ref('')
+const follows = ref(null)
+const current = computed(() => rounds.value.find((round) => round.id === currentId.value))
+const running = computed(() => rounds.value.find((round) => round.status === 'running'))
+const summaryReady = computed(() => current.value?.nodes.at(-1)?.status === 'done')
+const latest = computed(() => rounds.value.findLast((round) => round.status === 'done'))
+const realProviders = computed(() => props.providers.filter((provider) => provider.available && !provider.demo))
+const storageKey = computed(() => `tcp-chat:ai-team:${props.userId}`)
+const statusNames = { running: '进行中', done: '已完成', error: '有错误', cancelled: '已停止' }
+
+function defaultTeam() {
+  return makeTeam(realProviders.value.map(({ id }) => id))
+}
+
+watch(() => props.providers, (providers) => {
+  if (!providers.length) return
+  const defaults = defaultTeam()
+  let saved
+  try {
+    saved = JSON.parse(localStorage.getItem(storageKey.value) ?? 'null')
+  } catch {
+    // 浏览器存储不可用时，仍可以配置本次会话的成员。
+  }
+  if (!saved?.host || !Array.isArray(saved.experts) || saved.experts.length < MIN_EXPERTS || saved.experts.length > MAX_EXPERTS) {
+    team.value = defaults
+    return
+  }
+  const values = [saved.host, ...saved.experts]
+  if (values.some((profile) => !profile || typeof profile.name !== 'string' || typeof profile.role !== 'string')) {
+    team.value = defaults
+    return
+  }
+  for (const profile of values) {
+    if (!providers.some((provider) => provider.available && provider.id === profile.provider)) {
+      profile.provider = defaults.host.provider
+    }
+  }
+  team.value = saved
+}, { immediate: true })
+
+function openEditor() {
+  editing.value = JSON.parse(JSON.stringify(team.value))
+  editorError.value = ''
+  dialog.value.showModal()
+}
+
+function addExpert() {
+  const experts = editing.value.experts
+  let number = experts.length + 1
+  while (experts.some(({ name }) => name === `专家 ${number}`)) number += 1
+  experts.push({ name: `专家 ${number}`, role: '补充分析', personality: '', bio: '', provider: editing.value.host.provider })
+}
+
+function saveTeam() {
+  const profiles = [editing.value.host, ...editing.value.experts]
+  const names = profiles.map((profile) => profile.name.trim().toLowerCase())
+  if (profiles.some((profile) => !profile.name.trim() || !profile.role.trim())) {
+    editorError.value = '请填写所有人的昵称和角色。'
+    return
+  }
+  if (new Set(names).size !== names.length) {
+    editorError.value = '主持人与专家的昵称不能重复。'
+    return
+  }
+  team.value = editing.value
+  try {
+    localStorage.setItem(storageKey.value, JSON.stringify(team.value))
+  } catch {
+    error.value = '当前设置已生效。此客户端无法保存成员配置。'
+  }
+  dialog.value.close()
+}
+
+function receive(event) {
+  if (!event.nodeId && event.status === 'running') {
+    rounds.value.push({ id: event.runId, status: event.status, question: event.question, nodes: event.nodes, previousRunId: event.previousRunId })
+    if (rounds.value.length > 20) rounds.value.shift()
+    currentId.value = event.runId
+    return
+  }
+  const round = rounds.value.find(({ id }) => id === event.runId)
+  if (!round) return
+  if (event.nodeId) {
+    const node = round.nodes.find(({ id }) => id === event.nodeId)
+    if (node) Object.assign(node, { status: event.status, text: event.text, assignment: event.assignment ?? node.assignment })
+    return
+  }
+  round.status = event.status
+  if (event.status === 'cancelled' || event.status === 'error') {
+    for (const node of round.nodes) {
+      if (node.status === 'running' || node.status === 'pending') node.status = 'cancelled'
+    }
+  }
+  if (event.text) error.value = event.text
+}
+
+defineExpose({ receive })
+
+async function start() {
+  const text = question.value.trim()
+  if (!team.value || !text || busy.value || running.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const configuration = JSON.parse(JSON.stringify(team.value))
+    const response = await window.chat.startAi({ question: text, previousRunId: follows.value, ...configuration })
+    if (!response.ok) error.value = response.message
+    else {
+      if (question.value.trim() === text) question.value = ''
+      follows.value = null
+    }
+  } catch {
+    error.value = '无法启动协作，请重试。'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function stop() {
+  if (!running.value || stopping.value) return
+  stopping.value = true
+  try {
+    const response = await window.chat.stopAi(running.value.id)
+    if (!response.ok) error.value = response.message
+  } catch {
+    error.value = '停止请求发送失败。'
+  } finally {
+    stopping.value = false
+  }
+}
+
+async function followUp() {
+  follows.value = latest.value.id
+  await nextTick()
+  composer.value?.focus()
+}
+
+watch(currentId, () => { if (body.value) body.value.scrollTop = 0 })
+
+function goToSummary() {
+  summary.value?.scrollIntoView({ block: 'start' })
+  summary.value?.focus({ preventScroll: true })
+}
+
+function composerKey(event) {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  void start()
+}
+</script>
+
+<template>
+  <section class="ai-room" aria-labelledby="ai-room-title">
+    <header class="ai-room-header">
+      <div class="ai-room-icon" aria-hidden="true">✦</div>
+      <h1 id="ai-room-title">多 AI 协作室</h1>
+      <button class="ai-secondary-button" type="button" :disabled="!team" @click="openEditor">成员设置</button>
+    </header>
+
+    <div ref="body" class="ai-body">
+      <p v-if="catalogError" class="ai-inline-error" role="alert">{{ catalogError }}</p>
+      <div v-else-if="!team" class="ai-empty" role="status">正在读取模型配置…</div>
+
+      <template v-if="team">
+        <div class="ai-roster" aria-label="当前协作成员">
+          <button v-for="(profile, index) in [team.host, ...team.experts]" :key="index" type="button"
+            class="ai-person" :title="profile.bio || profile.role" @click="openEditor">
+            <span :data-color="index % 4" class="ai-person-avatar" aria-hidden="true">{{ profile.name[0] }}</span>
+            <span><strong>{{ profile.name }}</strong><small>{{ profile.role }}</small></span>
+          </button>
+        </div>
+
+        <div v-if="!current" class="ai-empty">
+          <div class="ai-empty-icon" aria-hidden="true">✳</div>
+          <h2>让多个 AI 一起解题</h2>
+          <p>主持人拆解任务，专家从各自角度并行回答，最后汇总。</p>
+          <button type="button" class="ai-example" @click="question = '我们有四名组员、两周时间，请为计算机网络课程的多人聊天室设计任务分工、依赖和验收计划。'; composer?.focus()">
+            为四人课程小组制定分工
+          </button>
+        </div>
+
+        <div v-else class="ai-board">
+          <div class="ai-round-nav" v-if="rounds.length > 1">
+            <label>查看协作轮次
+              <select v-model="currentId">
+                <option v-for="(round, index) in rounds" :key="round.id" :value="round.id">
+                  {{ index + 1 }} · {{ round.question.slice(0, 36) }}
+                </option>
+              </select>
+            </label>
+          </div>
+          <div class="ai-question">
+            <div class="ai-question-meta"><strong>{{ current.previousRunId ? '追问' : '你的问题' }}</strong>
+              <button v-if="summaryReady" type="button" class="ai-text-button ai-summary-link" @click="goToSummary">查看汇总 ↓</button>
+              <span class="ai-badge" :data-status="current.status" role="status">{{ statusNames[current.status] }}</span>
+            </div>
+            <p>{{ current.question }}</p>
+          </div>
+
+          <div class="ai-tree" aria-label="发言树：分工、并行发言、汇总">
+            <div class="ai-stage-title">主持分工</div>
+            <AiNode v-if="current.nodes[0]" :node="current.nodes[0]" :providers="providers" />
+            <div class="ai-branches">
+              <div class="ai-stage-title">并行发言</div>
+              <div class="ai-branch-list">
+                <AiNode v-for="node in current.nodes.filter((item) => item.stage === 'expert')" :key="node.id"
+                  :node="node" :providers="providers" />
+              </div>
+            </div>
+            <section ref="summary" class="ai-summary" tabindex="-1" aria-label="汇总结果">
+              <div class="ai-stage-title ai-merge">汇总各分支</div>
+              <AiNode v-if="current.nodes.at(-1)" :node="current.nodes.at(-1)" :providers="providers" />
+            </section>
+          </div>
+
+          <button v-if="latest?.id === current.id && !running" class="ai-secondary-button ai-follow-button"
+            type="button" @click="followUp">继续追问</button>
+        </div>
+      </template>
+    </div>
+
+    <form class="ai-composer" @submit.prevent="start">
+      <p v-if="error" role="alert" class="ai-inline-error">{{ error }}</p>
+      <div v-if="follows" class="ai-follow-label">
+        接续上一轮结论
+        <button type="button" class="ai-text-button" @click="follows = null">取消追问</button>
+      </div>
+      <div class="ai-input-shell">
+        <textarea ref="composer" v-model="question" rows="2" maxlength="2000" aria-label="向 AI 提问"
+          placeholder="输入希望团队一起解决的问题…" @keydown="composerKey"></textarea>
+        <div class="ai-input-actions">
+          <span>Enter 发送 · Shift + Enter 换行</span>
+          <button v-if="running" type="button" class="ai-secondary-button" :disabled="stopping" @click="stop">停止</button>
+          <button v-else class="primary-button" type="submit" :disabled="!team || !question.trim() || busy">开始协作</button>
+        </div>
+      </div>
+    </form>
+
+    <dialog ref="dialog" class="ai-dialog" aria-labelledby="ai-settings-title">
+      <form v-if="editing" class="ai-settings" @submit.prevent="saveTeam">
+        <header class="ai-settings-header">
+          <h2 id="ai-settings-title">协作成员设置</h2>
+          <button type="button" class="ai-text-button" @click="dialog.close()">关闭</button>
+        </header>
+        <div class="ai-settings-body">
+          <AiProfile :profile="editing.host" :providers="providers" heading="主持人" />
+          <AiProfile v-for="(profile, index) in editing.experts" :key="index" :profile="profile"
+            :providers="providers" :heading="'专家 ' + (index + 1)" :removable="editing.experts.length > MIN_EXPERTS"
+            @remove="editing.experts.splice(index, 1)" />
+          <button type="button" class="ai-secondary-button" :disabled="editing.experts.length >= MAX_EXPERTS" @click="addExpert">＋ 添加专家</button>
+          <p class="ai-settings-note">每轮需要 2–5 位专家。云端模型会收到本轮问题和该角色所需的协作上下文。</p>
+        </div>
+        <footer class="ai-settings-footer">
+          <p v-if="editorError" class="ai-inline-error" role="alert">{{ editorError }}</p>
+          <button type="button" class="ai-secondary-button" @click="editing = defaultTeam(); editorError = ''">恢复默认</button>
+          <button type="submit" class="primary-button">保存配置</button>
+        </footer>
+      </form>
+    </dialog>
+  </section>
+</template>

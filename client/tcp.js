@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import { createConnection } from 'node:net'
+import { createConnection } from '../shared/net.js'
 import { createFrameDecoder, encodeFrame } from '../shared/frames.js'
 
-export function createChatClient({ host, port, onEvent = () => {} }) {
+export function createChatClient({
+  socketOptions,
+  requestTimeout = 8000,
+  onEvent = () => {},
+}) {
   let active = null
 
   function connect() {
-    const socket = createConnection({ host, port })
+    const socket = createConnection(socketOptions)
     socket.setNoDelay(true)
     socket.setKeepAlive(true, 15_000)
     const decoder = createFrameDecoder()
@@ -41,7 +45,7 @@ export function createChatClient({ host, port, onEvent = () => {} }) {
 
   return {
     request(type, payload) {
-      if (type === 'send' && (!active || active.socket.destroyed)) {
+      if ((type === 'send' || type.startsWith('ai:')) && (!active || active.socket.destroyed)) {
         return Promise.resolve({ ok: false, message: '连接已断开，请重新登录。' })
       }
       const requestId = randomUUID()
@@ -57,7 +61,7 @@ export function createChatClient({ host, port, onEvent = () => {} }) {
         const timeout = setTimeout(() => {
           finish({ ok: false, message: '服务器响应超时，请重新连接。' })
           connection.socket.destroy()
-        }, 8000)
+        }, requestTimeout)
         function finish(response) {
           clearTimeout(timeout)
           connection.pending.delete(requestId)
@@ -71,7 +75,11 @@ export function createChatClient({ host, port, onEvent = () => {} }) {
     disconnect() {
       const connection = active
       active = null
-      connection?.socket.destroy()
+      if (!connection || connection.socket.destroyed) return Promise.resolve()
+      return new Promise((resolve) => {
+        connection.socket.once('close', resolve)
+        connection.socket.destroy()
+      })
     },
   }
 }

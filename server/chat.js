@@ -1,27 +1,34 @@
 import { randomUUID } from 'node:crypto'
 import { PUBLIC_CONVERSATION, privateConversationId } from '../shared/messages.js'
 
-export class ChatError extends Error {
-  constructor(code, message) {
-    super(message)
-    this.code = code
-  }
-}
+import { createChatAssistants } from './ai-assistants.js'
+import { createModels } from './ai-models.js'
+import { createTeamChat } from './ai-team.js'
+import { ChatError } from './chat-error.js'
 
-function credentials(payload) {
+export { ChatError } from './chat-error.js'
+
+function credentials(payload, { register = false } = {}) {
   const name = typeof payload?.name === 'string' ? payload.name.trim() : ''
   const password = payload?.password
   if (!/^[a-zA-Z0-9_]{3,20}$/.test(name)) {
     throw new ChatError('INVALID_NAME', '账号使用 3–20 位字母、数字或下划线。')
   }
-  if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
-    throw new ChatError('INVALID_PASSWORD', '密码须为 8–128 个字符。')
+  if (register) {
+    if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+      throw new ChatError('INVALID_PASSWORD', '密码须为 8–128 个字符。')
+    }
+  } else if (typeof password !== 'string' || password.length === 0 || password.length > 1024) {
+    // 登录只要求非空：早期创建的短密码账号仍然可以正常登录。
+    throw new ChatError('INVALID_PASSWORD', '请输入密码。')
   }
   return { name, password }
 }
 
-export function createChat(accounts) {
+export function createChat(accounts, models = createModels()) {
   const online = new Map()
+  const assistants = createChatAssistants(models)
+  const team = createTeamChat(models)
 
   function publishPresence() {
     const users = Array.from(online.values(), (session) => session.user)
@@ -63,8 +70,13 @@ export function createChat(accounts) {
         sentAt: new Date().toISOString(),
       },
     }
-    const recipients = recipient ? [session, recipient] : online.values()
-    for (const target of recipients) target.send(event)
+    const participants = recipient ? [session, recipient] : [session]
+    function broadcast(update) {
+      const recipients = recipient ? participants : online.values()
+      for (const target of recipients) if (target.isOpen()) target.send(update)
+    }
+    broadcast(event)
+    assistants.record(event.message, participants, broadcast, payload.assistantProvider ?? 'demo')
   }
 
   return {
@@ -72,7 +84,7 @@ export function createChat(accounts) {
       switch (type) {
         case 'register': {
           if (session.user) throw new ChatError('ALREADY_LOGGED_IN', '当前连接已经登录。')
-          const { name, password } = credentials(payload)
+          const { name, password } = credentials(payload, { register: true })
           if (!await accounts.register(name, password)) {
             throw new ChatError('NAME_TAKEN', '这个账号已被注册。')
           }
@@ -90,11 +102,18 @@ export function createChat(accounts) {
 
           session.user = user
           online.set(user.id, session)
+          assistants.connect(session)
           publishPresence()
           return user
         }
         case 'send':
+        case 'ai:catalog':
+        case 'ai:start':
+        case 'ai:stop':
           if (!session.user) throw new ChatError('LOGIN_REQUIRED', '请先登录。')
+          if (type === 'ai:catalog') return { providers: models.catalog, defaultAssistant: models.defaultAssistant }
+          if (type === 'ai:start') return team.start(session, payload)
+          if (type === 'ai:stop') return team.stop(session, payload?.runId)
           publishMessage(session, payload)
           return null
         default:
@@ -105,6 +124,8 @@ export function createChat(accounts) {
     disconnect(session) {
       if (session.user && online.get(session.user.id) === session) {
         online.delete(session.user.id)
+        team.disconnect(session)
+        assistants.disconnect(session)
         publishPresence()
       }
     },
