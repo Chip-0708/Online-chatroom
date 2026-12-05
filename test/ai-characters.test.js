@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, on } from 'node:events'
 import { test } from 'node:test'
-import { MUTSUMI } from '../shared/ai.js'
+import { AI_CHARACTERS, GROUP_HELPER, MUTSUMI, SPARK } from '../shared/ai.js'
 import { PUBLIC_CONVERSATION, privateConversationId } from '../shared/messages.js'
 import { openAccounts } from '../server/accounts.js'
+import { PERSONAS } from '../server/agents/personas.js'
 import { createChat } from '../server/chat.js'
 import { createModels } from '../server/ai-models.js'
 
@@ -35,7 +36,6 @@ function fakeSession() {
 async function setup(t, models = createModels({ env: {} })) {
   const accounts = openAccounts(':memory:')
   t.after(() => accounts.close())
-  const logLines = []
   const chat = createChat(accounts, models)
   const people = {}
   async function join(name) {
@@ -46,10 +46,19 @@ async function setup(t, models = createModels({ env: {} })) {
     return people[name]
   }
   const send = (person, to, text, assistantProvider = 'demo') => chat.handle(person.session, { type: 'send', payload: { to, text, assistantProvider } })
-  return { chat, people, join, send, logLines }
+  return { chat, people, join, send }
 }
 
 const agentDone = (event) => event.type === 'ai:agent' && ['done', 'error', 'cancelled'].includes(event.status)
+
+test('AI_CHARACTERS 与 PERSONAS 包含全部人设且均带 icon', () => {
+  assert.deepEqual(AI_CHARACTERS.map((item) => item.id), [MUTSUMI.id, GROUP_HELPER.id, SPARK.id])
+  assert.deepEqual(PERSONAS.map((item) => item.id), AI_CHARACTERS.map((item) => item.id))
+  for (const item of AI_CHARACTERS) {
+    assert.equal(item.bot, true)
+    assert.ok(typeof item.icon === 'string' && item.icon.length > 0)
+  }
+})
 
 test('群聊 @若叶睦：只读取授权成员的发言，生成待办并回复聊天室', async (t) => {
   const { chat, join, send } = await setup(t)
@@ -69,6 +78,7 @@ test('群聊 @若叶睦：只读取授权成员的发言，生成待办并回复
   const runs = await Promise.all([alice, bob, carol].map((person) => person.session.waitFor(agentDone)))
   for (const run of runs) assert.equal(run.status, 'done', run.error)
   const [run] = runs
+  assert.equal(run.characterId, MUTSUMI.id)
   assert.deepEqual(run.steps.map((step) => step.name), ['read_chat_history', 'create_todo', 'post_message'])
   assert.ok(run.steps.every((step) => step.status === 'ok' && step.origin === 'model'))
   const history = run.steps[0].result
@@ -81,9 +91,128 @@ test('群聊 @若叶睦：只读取授权成员的发言，生成待办并回复
     const reply = await person.session.waitFor((event) => event.type === 'message' && event.message.sender.id === MUTSUMI.id)
     assert.equal(reply.message.conversationId, PUBLIC_CONVERSATION)
     assert.equal(reply.message.agentRunId, run.runId)
+    assert.equal(reply.message.sender.icon, MUTSUMI.icon)
     assert.match(reply.message.text, /待办/)
     assert.match(reply.message.text, /1 条没授权/)
   }
+})
+
+test('群聊中 @群聊助手 与 @若叶睦 走同一运行时，回复均为正式消息且不发送 ai:assistant 气泡', async (t) => {
+  const { chat, join, send } = await setup(t)
+  const alice = await join('Alice')
+  const bob = await join('Bob')
+  const carol = await join('Carol')
+  await chat.handle(alice.session, { type: 'ai:consent', payload: { granted: true } })
+
+  await send(alice, null, '我们需要在周六前完成联调')
+  await send(carol, null, 'Carol 未授权发言')
+
+  // 1) @群聊助手
+  await send(bob, null, '@群聊助手 总结刚才的讨论并整理待办')
+  const helperRuns = await Promise.all([alice, bob, carol].map((person) => person.session.waitFor((event) => agentDone(event) && event.characterId === GROUP_HELPER.id)))
+  for (const run of helperRuns) assert.equal(run.status, 'done', run.error)
+  const [helperRun] = helperRuns
+  assert.equal(helperRun.steps[0].name, 'read_chat_history')
+  assert.equal(helperRun.steps[0].result.hidden, 1)
+  assert.equal(JSON.stringify(helperRun.steps).includes('Carol 未授权发言'), false)
+  assert.ok(helperRun.steps.some((step) => step.name === 'post_message' && step.status === 'ok'))
+
+  for (const person of [alice, bob, carol]) {
+    const msg = await person.session.waitFor((event) => event.type === 'message' && event.message.sender.id === GROUP_HELPER.id)
+    assert.equal(msg.message.conversationId, PUBLIC_CONVERSATION)
+    assert.equal(msg.message.agentRunId, helperRun.runId)
+    assert.equal(msg.message.sender.bot, true)
+    assert.equal(msg.message.sender.icon, GROUP_HELPER.icon)
+    assert.equal(person.session.events.some((event) => event.type === 'ai:assistant'), false)
+  }
+
+  // 2) @若叶睦
+  await send(alice, null, '@若叶睦 总结一下群聊')
+  const mutsumiRun = await alice.session.waitFor((event) => agentDone(event) && event.characterId === MUTSUMI.id)
+  assert.equal(mutsumiRun.status, 'done', mutsumiRun.error)
+  assert.equal(mutsumiRun.steps[0].name, 'read_chat_history')
+  assert.equal(mutsumiRun.steps[0].result.hidden, 2)
+  const mutsumiMsg = await alice.session.waitFor((event) => event.type === 'message' && event.message.sender.id === MUTSUMI.id)
+  assert.equal(mutsumiMsg.message.agentRunId, mutsumiRun.runId)
+  assert.equal(mutsumiMsg.message.sender.icon, MUTSUMI.icon)
+})
+
+test('未授权成员的发言对所有人设都不可见（若叶睦、群聊助手、小火人）', async (t) => {
+  const { chat, join, send } = await setup(t)
+  const alice = await join('Alice')
+  const bob = await join('Bob')
+  const carol = await join('Carol')
+  // 只有 Alice 授权，Bob 和 Carol 均未授权
+  await chat.handle(alice.session, { type: 'ai:consent', payload: { granted: true } })
+
+  // 公共群聊中 Carol 未授权发言
+  await send(alice, null, 'Alice 的公开消息')
+  await send(carol, null, 'SECRET_PUBLIC_CAROL')
+
+  // 若叶睦读取公共群聊：看不到 Carol 的未授权发言
+  await send(alice, null, '@若叶睦 总结群聊')
+  const mutsumiRun = await alice.session.waitFor((event) => agentDone(event) && event.characterId === MUTSUMI.id)
+  assert.equal(mutsumiRun.steps[0].result.hidden, 1)
+  assert.equal(JSON.stringify(mutsumiRun.steps).includes('SECRET_PUBLIC_CAROL'), false)
+
+  // 群聊助手读取公共群聊：同样看不到 Carol 的未授权发言
+  await send(bob, null, '@群聊助手 总结群聊')
+  const helperRun = await bob.session.waitFor((event) => agentDone(event) && event.characterId === GROUP_HELPER.id)
+  assert.equal(helperRun.steps[0].result.hidden, 1)
+  assert.equal(JSON.stringify(helperRun.steps).includes('SECRET_PUBLIC_CAROL'), false)
+
+  // 真人私聊中 Carol（未授权）与 Alice（已授权）：Alice @小火人，小火人看不到 Carol 的未授权发言
+  await send(carol, alice.user.id, 'SECRET_PRIVATE_CAROL')
+  await send(alice, carol.user.id, 'Alice 的私聊消息')
+  await send(alice, carol.user.id, '@小火人 接个梗')
+  const sparkRun = await alice.session.waitFor((event) => agentDone(event) && event.characterId === SPARK.id)
+  assert.equal(sparkRun.status, 'done', sparkRun.error)
+  assert.equal(sparkRun.steps[0].name, 'read_chat_history')
+  assert.equal(sparkRun.steps[0].result.hidden, 1)
+  assert.deepEqual(sparkRun.steps[0].result.messages.map((item) => item.from), ['Alice'])
+  assert.equal(JSON.stringify(sparkRun.steps).includes('SECRET_PRIVATE_CAROL'), false)
+
+  // 小火人回复也是正式消息，且只发给私聊双方，不发给 Bob，也不发送 ai:assistant
+  const sparkMsg = await alice.session.waitFor((event) => event.type === 'message' && event.message.sender.id === SPARK.id)
+  assert.equal(sparkMsg.message.conversationId, privateConversationId(alice.user.id, carol.user.id))
+  assert.equal(sparkMsg.message.agentRunId, sparkRun.runId)
+  assert.equal(sparkMsg.message.sender.icon, SPARK.icon)
+  assert.equal(bob.session.events.some((event) => event.type === 'message' && event.message.sender.id === SPARK.id), false)
+  assert.equal(alice.session.events.some((event) => event.type === 'ai:assistant'), false)
+})
+
+test('工具白名单生效：群聊助手与小火人不能调用 call_node_tool 或未授权工具', async (t) => {
+  const requests = []
+  const script = [
+    { content: '', toolCalls: [{ id: 'bad_node', name: 'call_node_tool', arguments: '{"node":"srv","tool":"system_status"}' }] },
+    { content: '', toolCalls: [{ id: 'ok_post', name: 'post_message', arguments: '{"text":"无法访问节点。"}' }] },
+  ]
+  const models = {
+    catalog: [{ id: 'mock', name: '模拟云端', model: 'mock-1', available: true }],
+    defaultAssistant: 'mock',
+    complete: async () => 'unused',
+    async chat(provider, { messages, tools }) {
+      requests.push({ provider, messages: structuredClone(messages), tools })
+      return script[requests.length - 1]
+    },
+  }
+  const { join, send } = await setup(t, models)
+  const alice = await join('Alice')
+
+  await send(alice, null, '@群聊助手 看看我的服务器状态', 'mock')
+  const run = await alice.session.waitFor((event) => agentDone(event) && event.characterId === GROUP_HELPER.id)
+  assert.equal(run.status, 'done')
+  // 传给模型的工具定义中不含 list_nodes 和 call_node_tool
+  const offeredTools = requests[0].tools.map((tool) => tool.function.name)
+  assert.deepEqual(offeredTools, ['read_chat_history', 'create_todo', 'list_todos', 'post_message'])
+  assert.equal(offeredTools.includes('call_node_tool'), false)
+  assert.equal(offeredTools.includes('list_nodes'), false)
+  // 即使模型强行发出 call_node_tool，运行时也会按白名单拦截并记录为 error
+  assert.deepEqual(run.steps.map((step) => [step.name, step.status]), [
+    ['call_node_tool', 'error'],
+    ['post_message', 'ok'],
+  ])
+  assert.match(run.steps[0].error, /无权调用工具/)
 })
 
 test('私聊若叶睦：消息与回复只发给本人，带记忆和工具记录', async (t) => {
@@ -96,6 +225,7 @@ test('私聊若叶睦：消息与回复只发给本人，带记忆和工具记�
   const reply = await alice.session.waitFor((event) => event.type === 'message' && event.message.sender.id === MUTSUMI.id)
   assert.equal(reply.message.conversationId, conversationId)
   assert.equal(reply.message.recipient.id, alice.user.id)
+  assert.equal(reply.message.sender.icon, MUTSUMI.icon)
   assert.match(reply.message.text, /黄瓜/)
   const run = await alice.session.waitFor(agentDone)
   assert.deepEqual(run.steps.map((step) => step.name), ['post_message'])
@@ -154,7 +284,7 @@ test('云端模型：执行多次工具调用，参数错误记录为失败，�
   assert.equal(reply.message.text, '……整理好了。')
 })
 
-test('私聊进行中发起人离线会取消模型请求；未配置模型时只提示本人', async (t) => {
+test('私聊进行中发起人离线会取消模型请求；未配置模型时只提示本人（通过 ai:agent error 而非 ai:assistant）', async (t) => {
   let seenSignal
   const models = {
     catalog: [{ id: 'mock', name: '模拟云端', model: 'mock-1', available: true }, { id: 'off', name: '未配置', model: 'x', available: false }],
@@ -170,13 +300,45 @@ test('私聊进行中发起人离线会取消模型请求；未配置模型时�
   const bob = await join('Bob')
 
   await send(bob, null, '@若叶睦 你好', 'off')
-  const notice = await bob.session.waitFor((event) => event.type === 'ai:assistant' && event.privateNotice)
-  assert.match(notice.text, /尚未配置/)
-  assert.equal(alice.session.events.some((event) => event.type === 'ai:assistant'), false)
+  const errEvent = await bob.session.waitFor((event) => event.type === 'ai:agent' && event.status === 'error')
+  assert.match(errEvent.error, /尚未配置/)
+  assert.equal(bob.session.events.some((event) => event.type === 'ai:assistant'), false)
+  assert.equal(alice.session.events.some((event) => event.type === 'ai:agent' || event.type === 'ai:assistant'), false)
 
   await send(alice, MUTSUMI.id, '在吗', 'mock')
   await alice.session.waitFor((event) => event.type === 'ai:agent' && event.status === 'running')
   alice.session.open = false
   chat.disconnect(alice.session)
   assert.equal(seenSignal.aborted, true)
+})
+
+test('触发范围隔离与私聊 @小火人 离线取消：公开不触发 @小火人，私聊不触发 @群聊助手', async (t) => {
+  let seenSignal
+  const models = {
+    catalog: [{ id: 'mock', name: '模拟云端', model: 'mock-1', available: true }],
+    defaultAssistant: 'mock',
+    complete: async () => 'unused',
+    chat(_provider, { signal }) {
+      seenSignal = signal
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    },
+  }
+  const { chat, join, send } = await setup(t, models)
+  const alice = await join('Alice')
+  const bob = await join('Bob')
+
+  // 不匹配会话的 @ 不触发任何运行
+  await send(alice, null, '@小火人 不匹配公共会话', 'mock')
+  await send(alice, bob.user.id, '@群聊助手 不匹配私聊会话', 'mock')
+  assert.equal(seenSignal, undefined)
+  assert.equal(alice.session.events.some((event) => event.type === 'ai:agent'), false)
+
+  // 私聊 @小火人 进行中，一方离线会取消模型请求并广播 cancelled
+  await send(bob, alice.user.id, '@小火人 稍等', 'mock')
+  await alice.session.waitFor((event) => event.type === 'ai:agent' && event.characterId === SPARK.id && event.status === 'running')
+  bob.session.open = false
+  chat.disconnect(bob.session)
+  assert.equal(seenSignal.aborted, true)
+  const cancelled = await alice.session.waitFor((event) => event.type === 'ai:agent' && event.characterId === SPARK.id && event.status === 'cancelled')
+  assert.equal(cancelled.status, 'cancelled')
 })

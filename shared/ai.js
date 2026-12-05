@@ -8,9 +8,10 @@ export const SOCIAL_ASSISTANTS = {
   public: { name: '群聊助手', mention: '@群聊助手', icon: '✦' },
 }
 
-// 常驻 AI 角色。id 带 ai: 前缀，不会与账号 UUID 冲突；客户端从这里得到角色列表，
+// 常驻 AI 人设。id 带 ai: 前缀，不会与账号 UUID 冲突；客户端从这里得到人设列表，
 // 服务端的 presence 列表只包含真人，在线人数和断线测试的语义不变。
 export const AI_CHARACTER_PREFIX = 'ai:'
+
 export const MUTSUMI = {
   id: 'ai:mutsumi',
   name: '若叶睦',
@@ -19,10 +20,33 @@ export const MUTSUMI = {
   icon: '睦',
   tagline: '……嗯。Ave Mujica 的吉他手。',
 }
-export const AI_CHARACTERS = [MUTSUMI]
+
+export const GROUP_HELPER = {
+  id: 'ai:group-helper',
+  name: '群聊助手',
+  mention: '@群聊助手',
+  bot: true,
+  icon: '✦',
+  tagline: '群聊总结、梳理共识与整理待办。',
+}
+
+export const SPARK = {
+  id: 'ai:spark',
+  name: '小火人',
+  mention: '@小火人',
+  bot: true,
+  icon: '🔥',
+  tagline: '活泼的私聊搭子，擅长接梗和抛话题。',
+}
+
+export const AI_CHARACTERS = [MUTSUMI, GROUP_HELPER, SPARK]
 
 export function isAiCharacterId(id) {
   return typeof id === 'string' && id.startsWith(AI_CHARACTER_PREFIX)
+}
+
+export function findAiCharacter(id) {
+  return AI_CHARACTERS.find((character) => character.id === id) ?? null
 }
 
 export const PROFILE_FIELDS = [
