@@ -71,6 +71,38 @@ const draft = computed({
 })
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
 
+// 真实覆盖网络启动序列：完全由 overlay 实际状态驱动，不做假进度。
+const bootSteps = computed(() => {
+  const s = overlay.value ?? { state: 'idle' }
+  if (s.state === 'online') {
+    return [
+      { key: 'wasm', status: 'ok', tag: '[ OK ]', text: 'Rustack.wasm 协议栈已加载 · 加入覆盖网络' },
+      { key: 'lease', status: 'ok', tag: '[ OK ]', text: '获得覆盖网络租约', code: s.ip, tail: s.network ? `(${s.network})` : '' },
+      { key: 'tcp', status: 'ok', tag: '[ OK ]', text: 'TCP 链路就绪 →', code: `${s.server}:${s.port}`, tail: '· 三次握手待命', cursor: true },
+    ]
+  }
+  if (s.state === 'offline') {
+    return [
+      { key: 'wasm', status: 'ok', tag: '[ OK ]', text: 'Rustack.wasm 协议栈已加载' },
+      { key: 'offline', status: 'error', tag: '[DOWN]', text: '与覆盖网络中继的连接已断开，请刷新页面重连。' },
+    ]
+  }
+  if (s.state === 'error') {
+    return [
+      { key: 'wasm', status: 'ok', tag: '[ OK ]', text: '初始化覆盖网络节点' },
+      { key: 'err', status: 'error', tag: '[FAIL]', text: s.message || '无法连接覆盖网络中继' },
+    ]
+  }
+  return [
+    { key: 'join', status: 'active', tag: '[INIT]', text: '加载 Rustack.wasm 并连接覆盖网络中继…', cursor: true },
+  ]
+})
+
+function senderAvatar(sender) {
+  if (sender?.icon) return sender.icon
+  return (sender?.name?.[0] ?? '?').toUpperCase()
+}
+
 function resetSession() {
   user.value = null
   users.value = []
@@ -343,18 +375,37 @@ function onComposerKeydown(event) {
 <template>
   <main v-if="!user" class="auth-layout">
     <section class="auth-panel" aria-labelledby="auth-title">
-      <div class="app-mark" aria-hidden="true">#</div>
-      <h1 id="auth-title">TCP 聊天室</h1>
-      <p class="auth-intro">{{ registering ? '创建账号' : '登录以进入聊天室' }}</p>
-      <p class="overlay-status" :class="'overlay-' + overlay.state" role="status">
-        <span class="status-dot" aria-hidden="true"></span>
-        <template v-if="overlay.state === 'online'">
-          本机节点 <code>{{ overlay.ip }}</code> → 服务端 <code>{{ overlay.server }}:{{ overlay.port }}</code> · Rustack TCP
-        </template>
-        <template v-else-if="overlay.state === 'offline'">与中继的连接已断开，请刷新页面。</template>
-        <template v-else-if="overlay.state === 'error'">{{ overlay.message }}</template>
-        <template v-else>正在加入覆盖网络…</template>
-      </p>
+      <div class="auth-header">
+        <div class="app-mark" aria-hidden="true">#</div>
+        <div class="auth-title-group">
+          <div class="auth-kicker">
+            <span>LAYER 07</span>
+            <span class="auth-kicker-tag">RUSTACK OVERLAY</span>
+          </div>
+          <h1 id="auth-title">WIRED // lain</h1>
+        </div>
+      </div>
+      <p class="auth-intro">{{ registering ? '注册新的覆盖网络接入凭证' : '验证身份以接入覆盖网络聊天室' }}</p>
+      <div class="boot-terminal" :class="'overlay-' + overlay.state" role="status" aria-live="polite">
+        <div class="boot-terminal-bar">
+          <span>OVERLAY::BOOT_SEQ</span>
+          <span class="boot-terminal-state">
+            <span class="status-dot" :class="{ pulse: overlay.state === 'online' }" aria-hidden="true"></span>
+            {{ overlay.state === 'online' ? 'ONLINE' : overlay.state === 'offline' ? 'OFFLINE' : overlay.state === 'error' ? 'ERROR' : 'LINKING' }}
+          </span>
+        </div>
+        <ol class="boot-lines">
+          <li v-for="(step, idx) in bootSteps" :key="step.key" class="boot-line" :class="['step-' + step.status, 'boot-step-' + idx]">
+            <span class="boot-line-tag" aria-hidden="true">{{ step.tag }}</span>
+            <span>
+              {{ step.text }}
+              <code v-if="step.code">{{ step.code }}</code>
+              <template v-if="step.tail"> {{ step.tail }}</template>
+              <span v-if="step.cursor" class="boot-cursor" aria-hidden="true"></span>
+            </span>
+          </li>
+        </ol>
+      </div>
       <form class="auth-form" @submit.prevent="submitAuth">
         <label for="account">账号</label>
         <input
@@ -374,9 +425,12 @@ function onComposerKeydown(event) {
           {{ authBusy ? '请稍候…' : registering ? '创建账号' : '登录' }}
         </button>
       </form>
-      <button type="button" class="link-button" :disabled="authBusy" @click="changeMode">
-        {{ registering ? '返回登录' : '注册新账号' }}
-      </button>
+      <div class="auth-footer">
+        <button type="button" class="link-button" :disabled="authBusy" @click="changeMode">
+          {{ registering ? '← 返回登录' : '注册新账号 →' }}
+        </button>
+        <span class="auth-wire-hint">IPv4 / TCP over WASM</span>
+      </div>
     </section>
   </main>
 
@@ -387,7 +441,8 @@ function onComposerKeydown(event) {
     <aside id="sidebar" class="sidebar" aria-label="会话和成员">
       <div class="sidebar-brand">
         <span class="app-mark" aria-hidden="true">#</span>
-        <span>TCP 聊天室</span>
+        <span>WIRED</span>
+        <span class="brand-sub">lain</span>
       </div>
 
       <nav class="sidebar-content" aria-label="选择会话">
@@ -465,13 +520,15 @@ function onComposerKeydown(event) {
 
         <section class="nav-section online-section">
           <h2>在线用户 <span>{{ users.length }}</span></h2>
-          <button
-            v-for="peer in onlinePeers" :key="peer.id" class="nav-row online-user" type="button"
-            @click="selected = rememberPrivateChat(peer); drawerOpen = false"
-          >
-            <span class="status-dot" aria-hidden="true"></span>
-            <span class="nav-name">{{ peer.name }}</span>
-          </button>
+          <TransitionGroup name="presence" tag="div" class="presence-list">
+            <button
+              v-for="peer in onlinePeers" :key="peer.id" class="nav-row online-user" type="button"
+              @click="selected = rememberPrivateChat(peer); drawerOpen = false"
+            >
+              <span class="status-dot pulse" aria-hidden="true"></span>
+              <span class="nav-name">{{ peer.name }}</span>
+            </button>
+          </TransitionGroup>
           <p v-if="!onlinePeers.length" class="sidebar-empty">暂无其他在线用户</p>
         </section>
       </nav>
@@ -500,7 +557,7 @@ function onComposerKeydown(event) {
           <h1 id="conversation-title">{{ activeChat.name }}</h1>
         </div>
         <span v-if="activeChat.peer" class="connection-status">
-          <span class="status-dot" :class="{ offline: !peerOnline }" aria-hidden="true"></span>
+          <span class="status-dot" :class="{ offline: !peerOnline, pulse: peerOnline }" aria-hidden="true"></span>
           {{ isBotChat ? 'AI 角色 · 常驻' : peerOnline ? '在线' : '离线' }}
         </span>
         <template v-else>
@@ -512,7 +569,7 @@ function onComposerKeydown(event) {
             <span class="consent-count">{{ consentNames.length }}/{{ users.length }}</span>
           </button>
           <span class="connection-status">
-            <span class="status-dot" aria-hidden="true"></span>{{ users.length }} 人在线
+            <span class="status-dot pulse" aria-hidden="true"></span>{{ users.length }} 人在线
           </span>
         </template>
       </header>
@@ -523,9 +580,9 @@ function onComposerKeydown(event) {
           <p>还没有消息</p>
         </div>
         <article v-for="message in currentMessages" :key="message.messageId" class="message"
-          :class="{ 'message-bot': message.sender.bot }">
+          :class="{ 'message-bot': message.sender.bot, 'message-self': message.sender.id === user.id }">
           <span class="avatar" :class="{ self: message.sender.id === user.id, bot: message.sender.bot }" aria-hidden="true">
-            {{ message.sender.bot ? MUTSUMI.icon : message.sender.name[0].toUpperCase() }}
+            {{ senderAvatar(message.sender) }}
           </span>
           <div class="message-content">
             <header class="message-meta">
