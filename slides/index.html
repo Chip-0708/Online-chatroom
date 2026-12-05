@@ -1,0 +1,1189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rustack 覆盖网络聊天室 · 项目答辩演示稿</title>
+<style>
+  :root {
+    --bg: #070a0f;
+    --bg-panel: #0d131d;
+    --bg-panel-2: #111a27;
+    --line: #1f2e42;
+    --line-bright: #2e4a6b;
+    --text: #e4edf8;
+    --muted: #8ea3bc;
+    --dim: #5c708a;
+    --cyan: #4de2d1;
+    --blue: #58a6ff;
+    --green: #4ade80;
+    --amber: #f5b942;
+    --red: #f87171;
+    --purple: #b794f4;
+    --mono: "JetBrains Mono", "Fira Code", "SFMono-Regular", Menlo, Consolas, "PingFang SC", monospace;
+    --sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Subtle CRT scanline + grid overlay (respects reduced motion) */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background:
+      linear-gradient(rgba(77, 226, 209, 0.025) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(77, 226, 209, 0.025) 1px, transparent 1px);
+    background-size: 36px 36px;
+    z-index: 0;
+  }
+
+  body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background: repeating-linear-gradient(
+      0deg,
+      rgba(0, 0, 0, 0.14) 0px,
+      rgba(0, 0, 0, 0.14) 1px,
+      transparent 1px,
+      transparent 3px
+    );
+    opacity: 0.45;
+    z-index: 99;
+  }
+
+  .deck {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    z-index: 1;
+  }
+
+  .slide {
+    position: absolute;
+    inset: 0;
+    display: none;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 40px 64px 56px;
+    background: radial-gradient(circle at 85% 15%, rgba(77, 226, 209, 0.07), transparent 42%),
+                radial-gradient(circle at 12% 88%, rgba(88, 166, 255, 0.06), transparent 45%);
+  }
+
+  .slide.active {
+    display: flex;
+    animation: fadeIn 0.22s ease-out;
+  }
+
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .slide.active { animation: none; }
+  }
+
+  /* Header & Footer */
+  .slide-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 12px;
+    margin-bottom: 22px;
+  }
+
+  .slide-tag {
+    font-family: var(--mono);
+    font-size: 13px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--cyan);
+  }
+
+  .slide-title {
+    margin: 4px 0 0;
+    font-size: 30px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: #f3f7fc;
+  }
+
+  .slide-num {
+    font-family: var(--mono);
+    font-size: 14px;
+    color: var(--dim);
+  }
+
+  .slide-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 18px;
+    min-height: 0;
+  }
+
+  .slide-foot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--dim);
+    border-top: 1px solid var(--line);
+    padding-top: 10px;
+    margin-top: 16px;
+  }
+
+  /* Cover slide */
+  .cover {
+    justify-content: center;
+    gap: 26px;
+  }
+
+  .cover-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--mono);
+    font-size: 14px;
+    color: var(--cyan);
+    border: 1px solid rgba(77, 226, 209, 0.35);
+    background: rgba(77, 226, 209, 0.06);
+    padding: 6px 14px;
+    border-radius: 4px;
+    width: fit-content;
+  }
+
+  .cover h1 {
+    margin: 0;
+    font-size: 54px;
+    line-height: 1.12;
+    letter-spacing: -0.02em;
+    color: #ffffff;
+  }
+
+  .cover h1 span {
+    color: var(--cyan);
+  }
+
+  .cover-sub {
+    margin: 0;
+    font-size: 20px;
+    line-height: 1.6;
+    color: var(--muted);
+    max-width: 860px;
+  }
+
+  .cover-meta {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+    margin-top: 12px;
+  }
+
+  /* Grids & Cards */
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .grid-60-40 { display: grid; grid-template-columns: 1.35fr 1fr; gap: 20px; }
+
+  .card {
+    background: var(--bg-panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 18px 20px;
+  }
+
+  .card.accent-cyan { border-left: 3px solid var(--cyan); }
+  .card.accent-blue { border-left: 3px solid var(--blue); }
+  .card.accent-green { border-left: 3px solid var(--green); }
+  .card.accent-amber { border-left: 3px solid var(--amber); }
+  .card.accent-red { border-left: 3px solid var(--red); }
+  .card.accent-purple { border-left: 3px solid var(--purple); }
+
+  .card h3 {
+    margin: 0 0 10px;
+    font-size: 17px;
+    color: #f3f7fc;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .card p, .card li {
+    font-size: 14.5px;
+    line-height: 1.62;
+    color: var(--muted);
+  }
+
+  .card ul {
+    margin: 0;
+    padding-left: 18px;
+  }
+
+  .card li { margin-bottom: 6px; }
+  .card li:last-child { margin-bottom: 0; }
+  .card strong { color: var(--text); }
+
+  /* KPI tiles */
+  .kpi {
+    background: var(--bg-panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 14px 16px;
+  }
+
+  .kpi-label {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--dim);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+
+  .kpi-val {
+    font-family: var(--mono);
+    font-size: 26px;
+    font-weight: 700;
+    color: var(--cyan);
+    margin: 6px 0 4px;
+  }
+
+  .kpi-desc {
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+
+  /* Code & Formula blocks */
+  pre, .formula {
+    margin: 0;
+    padding: 14px 16px;
+    background: #080d14;
+    border: 1px solid var(--line-bright);
+    border-radius: 6px;
+    font-family: var(--mono);
+    font-size: 13.5px;
+    line-height: 1.65;
+    color: #cfe4ff;
+    overflow-x: auto;
+    white-space: pre;
+  }
+
+  code {
+    font-family: var(--mono);
+    font-size: 0.92em;
+    color: var(--cyan);
+    background: rgba(77, 226, 209, 0.08);
+    padding: 1px 5px;
+    border-radius: 3px;
+  }
+
+  /* Tables */
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+    background: var(--bg-panel);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+
+  th, td {
+    padding: 9px 11px;
+    text-align: left;
+    border-bottom: 1px solid var(--line);
+  }
+
+  th {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--cyan);
+    background: var(--bg-panel-2);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  td { color: var(--muted); }
+  tr:last-child td { border-bottom: none; }
+  td.num, th.num { text-align: right; font-family: var(--mono); }
+  td.hi { color: var(--green); font-weight: 700; font-family: var(--mono); }
+  td.warn { color: var(--red); font-weight: 600; font-family: var(--mono); }
+  tr.row-final td { background: rgba(77, 226, 209, 0.07); color: var(--text); }
+
+  table.compact th, table.compact td {
+    padding: 6px 8px;
+    font-size: 12.2px;
+  }
+
+  /* Tags / Pills */
+  .pill {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--line-bright);
+    color: var(--cyan);
+    background: rgba(77, 226, 209, 0.08);
+  }
+  .pill.green { color: var(--green); border-color: rgba(74, 222, 128, 0.4); background: rgba(74, 222, 128, 0.08); }
+  .pill.amber { color: var(--amber); border-color: rgba(245, 185, 66, 0.4); background: rgba(245, 185, 66, 0.08); }
+  .pill.red { color: var(--red); border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.08); }
+  .pill.blue { color: var(--blue); border-color: rgba(88, 166, 255, 0.4); background: rgba(88, 166, 255, 0.08); }
+
+  /* Screenshot placeholder slots */
+  .shot-slot {
+    position: relative;
+    background: #0a1019;
+    border: 1px dashed var(--line-bright);
+    border-radius: 8px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 220px;
+  }
+
+  .shot-slot img {
+    width: 100%;
+    height: 190px;
+    object-fit: cover;
+    display: block;
+    background: #05080d;
+  }
+
+  .shot-slot.missing img {
+    display: none;
+  }
+
+  .shot-placeholder {
+    display: none;
+    flex: 1;
+    min-height: 190px;
+    padding: 18px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 8px;
+    color: var(--dim);
+    font-family: var(--mono);
+    font-size: 12.5px;
+    background: repeating-linear-gradient(
+      -45deg,
+      rgba(31, 46, 66, 0.16),
+      rgba(31, 46, 66, 0.16) 10px,
+      transparent 10px,
+      transparent 20px
+    );
+  }
+
+  .shot-slot.missing .shot-placeholder {
+    display: flex;
+  }
+
+  .shot-caption {
+    padding: 10px 14px;
+    border-top: 1px solid var(--line);
+    background: var(--bg-panel);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 13px;
+    color: var(--text);
+  }
+
+  .shot-caption code {
+    font-size: 11.5px;
+  }
+
+  /* Controls & Progress bar */
+  .progress {
+    position: fixed;
+    left: 0;
+    bottom: 0;
+    height: 3px;
+    background: linear-gradient(90deg, var(--cyan), var(--blue));
+    transition: width 0.2s ease;
+    z-index: 100;
+  }
+
+  .hud {
+    position: fixed;
+    right: 22px;
+    bottom: 14px;
+    display: flex;
+    gap: 8px;
+    z-index: 100;
+  }
+
+  .hud button {
+    background: rgba(13, 19, 29, 0.88);
+    color: var(--muted);
+    border: 1px solid var(--line-bright);
+    border-radius: 5px;
+    padding: 5px 10px;
+    font-family: var(--mono);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .hud button:hover {
+    color: var(--cyan);
+    border-color: var(--cyan);
+  }
+
+  /* Print / Export PDF */
+  @media print {
+    html, body {
+      overflow: visible;
+      height: auto;
+      background: #070a0f;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    body::after, .hud, .progress { display: none !important; }
+    .deck { height: auto; }
+    .slide {
+      position: relative;
+      display: flex !important;
+      page-break-after: always;
+      break-after: page;
+      width: 100%;
+      height: 100vh;
+      animation: none !important;
+    }
+  }
+</style>
+</head>
+<body>
+
+<main class="deck" id="deck">
+
+  <!-- SLIDE 1: Cover -->
+  <section class="slide active">
+    <div class="slide-body cover">
+      <div class="cover-badge">
+        <span>● WIRED // OVERLAY</span>
+        <span>10.0.0.0/24</span>
+        <span>RUSTACK.WASM (98 KB)</span>
+      </div>
+      <h1>Rustack <span>覆盖网络</span>聊天室</h1>
+      <p class="cover-sub">
+        基于自研用户态 TCP/IP 协议栈（Rust → WebAssembly）的多端实时聊天室、<br />
+        覆盖网络实时观测平台、多 AI 角色协作与安全服务器运维 Agent 系统
+      </p>
+      <div class="cover-meta">
+        <div class="kpi">
+          <div class="kpi-label">Live Deployment</div>
+          <div class="kpi-val" style="font-size:18px;">lain.candlest.cc</div>
+          <div class="kpi-desc">HTTPS + WSS 中继 · 手机/平板/电脑</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">User-Space Stack</div>
+          <div class="kpi-val">98 KB</div>
+          <div class="kpi-desc">wasm32 无导入 · 三端共用一份 Rust 源码</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">RTT 1200ms 包数</div>
+          <div class="kpi-val">18 → 8</div>
+          <div class="kpi-desc">短消息字节 −51% · 6 KB 消息 110 → 8</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Link-Close Detect</div>
+          <div class="kpi-val">&lt; 1 s</div>
+          <div class="kpi-desc">ICMP 硬错误 18.8s → 0.0 / 0.3 / 0.6 s</div>
+        </div>
+      </div>
+    </div>
+    <div class="slide-foot">
+      <span>Rustack Overlay Chatroom · Project Presentation</span>
+      <span>[← / →] 翻页 · [F] 全屏 · [P] 打印 PDF</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 2: Problem & Goals -->
+  <section class="slide">
+    <div class="slide-head">
+      <div>
+        <div class="slide-tag">01 / Problem &amp; Goals</div>
+        <h2 class="slide-title">问题背景与项目目标</h2>
+      </div>
+      <div class="slide-num">02 / 14</div>
+    </div>
+    <div class="slide-body">
+      <div class="grid-2">
+        <div class="card accent-red">
+          <h3>核心挑战</h3>
+          <ul>
+            <li><strong>课程硬核要求</strong>：不直接依赖浏览器原生 WebSocket 发业务消息，而是用自研用户态 TCP/IP 协议栈承载真实多端聊天连接与异常断线清理。</li>
+            <li><strong>覆盖网络传输痛点</strong>：通用 TCP 参数（MSS 1024、逐段 ACK、固定 1 s RTO、仅靠 keepalive 判离线）在跨网 RTT &gt; 1 s 时触发大量重复重传，且进程退出后离线检测长达 ~19 s。</li>
+            <li><strong>AI 与运维落地难题</strong>：群聊引入 AI 容易泄露未授权成员隐私；把服务器运维交给 Agent 时，必须具备硬性权限隔离与危险操作确认闭环。</li>
+          </ul>
+        </div>
+        <div class="card accent-cyan">
+          <h3>四大设计目标</h3>
+          <ul>
+            <li><strong>协议栈真运行</strong>：Rustack 编译为 <code>wasm32-unknown-unknown</code>，在浏览器、服务端与 Agent 节点真实运行 TCP 状态机。</li>
+            <li><strong>面向覆盖网络的 RFC 优化</strong>：结合链路性质 P1–P3，完成 MSS、延迟确认、RFC 6298 自适应 RTO 与 ICMP 不可达的消融验证。</li>
+            <li><strong>可审计、可隔离的 AI 生态</strong>：统一多 AI 人设运行时与授权过滤；支持多 AI 并行协作与真实 function calling 调用记录。</li>
+            <li><strong>零面板对话式运维</strong>：通过 MCP 格式的 Agent 节点接入阿里云 bt 服务器，只读巡检 + 二次确认 token + 最小权限。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="grid-4">
+        <div class="kpi"><div class="kpi-label">Multi-Client</div><div class="kpi-val" style="font-size:20px;">三端实时在线</div><div class="kpi-desc">群聊 / 私聊隔离 / 异常断线</div></div>
+        <div class="kpi"><div class="kpi-label">Observability</div><div class="kpi-val" style="font-size:20px;">实时拓扑 SSE</div><div class="kpi-desc">逐包颜色分类 + ICMP 动画</div></div>
+        <div class="kpi"><div class="kpi-label">AI &amp; Voice</div><div class="kpi-val" style="font-size:20px;">人设 + 语音</div><div class="kpi-desc">若叶睦 / 协作室 / 按住说话与朗读</div></div>
+        <div class="kpi"><div class="kpi-label">Security</div><div class="kpi-val" style="font-size:20px;">多层边界</div><div class="kpi-desc">源地址校验 / 授权过滤 / 二次确认</div></div>
+      </div>
+    </div>
+    <div class="slide-foot">
+      <span>Rustack Overlay Chatroom</span>
+      <span>Problem &amp; Goals</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 3: Architecture -->
+  <section class="slide">
+    <div class="slide-head">
+      <div>
+        <div class="slide-tag">02 / System Architecture</div>
+        <h2 class="slide-title">总体架构：覆盖网络与 Rustack.wasm</h2>
+      </div>
+      <div class="slide-num">03 / 14</div>
+    </div>
+    <div class="slide-body">
+      <pre>浏览器（手机/平板/电脑）  Vue → 4B 长度帧协议 → Rustack.wasm ─WebSocket(IPv4)─┐
+Agent 节点（任意机器）    MCP工具 → 4B 帧协议  → Rustack.wasm ─WebSocket(IPv4)─┤
+                                                                              Relay (L3 转发，无 TCP 状态)
+                                                                                └─► Rustack.wasm → 帧协议 → 聊天服务
+                                                                                    服务端节点 10.0.0.2:7000</pre>
+      <div class="grid-2">
+        <div class="card accent-cyan">
+          <h3>核心抽象与中继转发规则</h3>
+          <pre style="margin-top:8px; font-size:12.5px;">accept(p, ℓ) ⇔ valid(p) ∧ p.src = lease(ℓ) ∧ p.ttl &gt; 1
+forward(p)   = route[p.dst]，转发前 ttl ← ttl − 1
+HC′ = ~(~HC + ~m + m′)   // RFC 1624 式 3 校验和增量更新</pre>
+          <ul style="margin-top:10px;">
+            <li><strong>入站源地址校验</strong>（<code>p.src = lease(ℓ)</code>）：节点无法冒用他人或网关 <code>10.0.0.1</code> 地址，与 WireGuard AllowedIPs / RFC 2827 同理。</li>
+            <li><strong>中继无状态</strong>：仅做三层转发，不解析 TCP、不保存连接状态；TCP 只在两端 Rustack 中建立与终结。</li>
+          </ul>
+        </div>
+        <div class="card accent-blue">
+          <h3>双目标构建与扩展点设计</h3>
+          <ul>
+            <li><strong>同一份 <code>TcpCore</code> 状态机</strong>：原生构建接 TUN/Wintun 虚拟网卡；<code>wasm32-unknown-unknown</code> 构建（无导入，98 KB）由宿主推进时钟与收发 IP 包，三端共用。</li>
+            <li><strong>应用层帧协议</strong>（<code>shared/frames.js</code>）：4 字节大端长度 + ≤ 64 KiB UTF-8 JSON，浏览器、测试和 Agent 节点共用。</li>
+            <li><strong>低耦合扩展点</strong>：服务端 <code>server/features/</code>、客户端 <code>client/features/</code>、中继 <code>relay.on('packet' | 'change')</code>；观测流 <code>GET /api/overlay/stream</code> 走普通 HTTP SSE，不污染覆盖网络。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <div class="slide-foot">
+      <span>参考：Tailscale tsconnect（wasm 用户态协议栈 + WebSocket DERP 中继）</span>
+      <span>System Architecture</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 4: Overlay Link Properties -->
+  <section class="slide">
+    <div class="slide-head">
+      <div>
+        <div class="slide-tag">03 / Transport Optimization · Motivation</div>
+        <h2 class="slide-title">覆盖网络链路性质与优化前痛点</h2>
+      </div>
+      <div class="slide-num">04 / 14</div>
+    </div>
+    <div class="slide-body">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:18%;">链路性质</th>
+            <th style="width:36%;">物理 / 协议来源</th>
+            <th style="width:46%;">对 Rustack TCP 设计的确定性含义</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>P1 · 整包承载</strong></td>
+            <td>WebSocket 按消息分帧，<code>ws</code> 的 <code>maxPayload</code> 为 64 KiB</td>
+            <td>不存在以太网 1500 B 限制，IPv4 总长度上限 <strong>65535 B</strong> 即为链路 MTU</td>
+          </tr>
+          <tr>
+            <td><strong>P2 · 按序无丢包</strong></td>
+            <td>WebSocket 运行在操作系统内核 TCP 之上</td>
+            <td>节点间无乱序、无随机丢包；唯一丢包来源是目的节点离开（中继无路由）</td>
+          </tr>
+          <tr>
+            <td><strong>P3 · 租约确知</strong></td>
+            <td>中继从 <code>10.0.0.3</code> 轮转分配，链路关闭即撤销租约</td>
+            <td>中继在链路关闭瞬间即确切知道该地址已永久失效，不会回到原连接</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="grid-2">
+        <div class="card accent-amber">
+          <h3>优化前实测暴露的四个问题</h3>
+          <ul>
+            <li><strong>分段过多</strong>：MSS 1024 下，6 KB 长消息每次投递拆成 7 段，每段 1 个 ACK，整条消息耗费 <strong>56 个包</strong>。</li>
+            <li><strong>纯 ACK 占一半</strong>：逐段立即确认，每条群聊短消息 10 个包中 5 个是纯 ACK（<strong>50%</strong>）。</li>
+            <li><strong>高 RTT 重复重传</strong>：跨机器实测 RTT 达 <strong>1.09 s</strong>（超过固定 1 s RTO），触发 go-back-N 重传，RTT 1200 ms 下 20 条短消息产生 <strong>60 个重复段</strong>。</li>
+            <li><strong>离线检测慢</strong>：进程退出后服务端仍需 keepalive 等待 <strong>18.8–19.8 s</strong> 才清理在线状态。</li>
+          </ul>
+        </div>
+        <div class="card accent-purple">
+          <h3>刻意未采用的机制（避免过度设计）</h3>
+          <ul>
+            <li><strong>拥塞控制（cwnd / 慢启动）</strong>：底层内核 TCP 已完成拥塞控制（P2），覆盖层叠加会导致双层窗口震荡。</li>
+            <li><strong>SACK / 快速重传</strong>：链路按序无丢包（P2），不产生乱序和单段丢失。</li>
+            <li><strong>窗口缩放</strong>：发送方不按通告窗口限速，窗口字段固定 65535。</li>
+            <li><strong>TCP/IP 首部压缩（RFC 1144）</strong>：每包仅省 ~35 B，但要求中继维护有状态压缩上下文，违背无状态中继原则。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <div class="slide-foot">
+      <span>来源：docs/network-optimization.md §2 &amp; §5</span>
+      <span>Link Properties</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 5: 4 RFC Mechanisms & Formulas -->
+  <section class="slide">
+    <div class="slide-head">
+      <div>
+        <div class="slide-tag">04 / Transport Optimization · Mechanisms</div>
+        <h2 class="slide-title">四项标准 RFC 机制与核心公式</h2>
+      </div>
+      <div class="slide-num">05 / 14</div>
+    </div>
+    <div class="slide-body">
+      <div class="grid-2">
+        <div class="card accent-cyan">
+          <h3>1. 链路 MTU 协商 MSS <span class="pill">RFC 9293 §3.7.1</span></h3>
+          <pre style="font-size:12.5px; margin-bottom:8px;">MSS_local = MTU − 40         // 覆盖网络 MTU = 65535 → MSS = 65495
+send_mss  = min(MSS_local, MSS_peer)   // SYN 选项 kind=2, 缺省 536</pre>
+          <p>6 KB 聊天帧由 <strong>7 段降为 1 段</strong>；与原生 TUN 节点（MSS 1024）互通时自动取较小值兼容。</p>
+        </div>
+        <div class="card accent-blue">
+          <h3>2. 延迟确认与捎带确认 <span class="pill blue">RFC 1122 §4.2.3.2</span></h3>
+          <pre style="font-size:12.5px; margin-bottom:8px;">按序第 1 段 → ack_pending=1，延迟 ACK_DELAY = 40 ms
+期间有数据/FIN 发出 → 携带 recv_next 捎带确认，ack_pending ← 0
+按序第 2 段 / 乱序 / 重复段 → 立即发 ACK</pre>
+          <p>请求—应答场景下，服务端应答自动捎带请求 ACK；宿主 100 ms 驱动周期下实际延迟 40–140 ms（&lt; 0.5 s）。</p>
+        </div>
+        <div class="card accent-green">
+          <h3>3. 自适应 RTO、Karn 与 R2 <span class="pill green">RFC 6298</span></h3>
+          <pre style="font-size:12.5px; margin-bottom:8px;">首样本: SRTT ← R′, RTTVAR ← R′/2
+后续:   RTTVAR ← ¾·RTTVAR + ¼·|SRTT − R′|
+        SRTT   ← ⅞·SRTT   + ⅛·R′
+RTO = clamp(SRTT + max(G, 4·RTTVAR), 1 s, 60 s)   // G = 100 ms
+超时:   RTO ← min(2·RTO, 60 s)；未确认进展达 R2 = 20 s 放弃</pre>
+          <p>重传过的段不取样（Karn）；RTT 1200 ms 首样本后 <code>RTO = 1.2 + 4×0.6 = 3.6 s</code>，彻底消除误重传。</p>
+        </div>
+        <div class="card accent-red">
+          <h3>4. 租约撤销 ICMP 硬错误 <span class="pill red">RFC 792 / 1812</span></h3>
+          <pre style="font-size:12.5px; margin-bottom:8px;">release(ℓ): 对 flows(ℓ) (≤ 64 条 × 28 B) 回送 ICMP(3, 1)
+源地址 = 网关 10.0.0.1，转发路径限速 ≤ 1 pkt/s/(src,dst)
+节点校验: src = 网关 ∧ 校验和正确 ∧ 引用本节点包 → 立即关连接</pre>
+          <p>覆盖网络中租约撤销是确定事件（P3），将主机不可达按<strong>硬错误</strong>处理；入站源校验防伪造。</p>
+        </div>
+      </div>
+    </div>
+    <div class="slide-foot">
+      <span>断线检测上界：正常退出 = 1 单程 · 链路关闭(ICMP) = 1 单程 · 静默断网(keepalive/R2) = 20 s</span>
+      <span>RFC Mechanisms</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 6: Ablation Results -->
+  <section class="slide">
+    <div class="slide-head">
+      <div>
+        <div class="slide-tag">05 / Transport Optimization · Ablation Benchmark</div>
+        <h2 class="slide-title">消融实验结果（5 配置 × 3 RTT 实测）</h2>
+      </div>
+      <div class="slide-num">06 / 14</div>
+    </div>
+    <div class="slide-body" style="gap:12px;">
+      <table class="compact">
+        <thead>
+          <tr>
+            <th>配置</th>
+            <th class="num">RTT (ms)</th>
+            <th class="num">短消息包数</th>
+            <th class="num">短消息字节</th>
+            <th class="num">纯 ACK</th>
+            <th class="num">短消息重复段</th>
+            <th class="num">时延 p50</th>
+            <th class="num">6 KB 包数</th>
+            <th class="num">6 KB 重复段</th>
+            <th class="num">链路关闭检测</th>
+            <th class="num">静默断网检测</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>基线 (MSS 1024)</td><td class="num">2 / 600</td><td class="num">10 / 10</td><td class="num">1524</td><td class="num">50%</td><td class="num">0</td><td class="num">3 / 601 ms</td><td class="num">56</td><td class="num">0</td><td class="num">18.7 / 18.8 s</td><td class="num">19.0 / 19.6 s</td></tr>
+          <tr><td><strong>基线</strong></td><td class="num"><strong>1200</strong></td><td class="warn num">18</td><td class="warn num">2968</td><td class="num">50%</td><td class="warn num">60</td><td class="num">1201 ms</td><td class="warn num">110</td><td class="warn num">26</td><td class="warn num">19.8 s</td><td class="num">20.2 s</td></tr>
+          <tr><td>+MSS (MTU 65535)</td><td class="num">600 / 1200</td><td class="num">10 / 18</td><td class="num">1524 / 2968</td><td class="num">50%</td><td class="num">0 / 60</td><td class="num">601 / 1201 ms</td><td class="hi num">10 / 18</td><td class="num">0 / 3</td><td class="num">18.8 / 19.8 s</td><td class="num">19.6 / 20.2 s</td></tr>
+          <tr><td>+延迟确认 (40ms)</td><td class="num">2 / 600 / 1200</td><td class="hi num">7 / 8 / 16</td><td class="num">1404 / 1444 / 2888</td><td class="hi num">29% / 38% / 44%</td><td class="num">0 / 0 / 60</td><td class="num">3 / 601 / 1201</td><td class="num">8 / 8 / 16</td><td class="num">0 / 0 / 3</td><td class="num">18.9 / 18.8 / 19.8 s</td><td class="num">20.0 s</td></tr>
+          <tr><td>+自适应RTO</td><td class="num">2 / 600 / 1200</td><td class="hi num">7 / 8 / 8</td><td class="hi num">1404 / 1444 / 1444</td><td class="hi num">29% / 38% / 38%</td><td class="hi num">0 / 0 / 0</td><td class="num">2 / 601 / 1201</td><td class="hi num">8 / 8 / 8</td><td class="hi num">0 / 0 / 0</td><td class="num">18.9 / 18.9 / 18.8 s</td><td class="num">20.0 s</td></tr>
+          <tr class="row-final"><td><strong>+ICMP (完整优化)</strong></td><td class="num"><strong>2 / 600 / 1200</strong></td><td class="hi num">7 / 8 / 8</td><td class="hi num">1404 / 1444 / 1444</td><td class="hi num">29% / 38% / 38%</td><td class="hi num">0 / 0 / 0</td><td class="num">3 / 601 / 1201</td><td class="hi num">8 / 8 / 8</td><td class="hi num">0 / 0 / 0</td><td class="hi num">0.0 / 0.3 / 0.6 s</td><td class="num">20.1 s</td></tr>
+        </tbody>
+      </table>
+      <div class="grid-3">
+        <div class="card accent-green">
+          <h3>包数与字节大幅下降</h3>
+          <p>RTT 1200 ms 下，短消息 <strong>18 → 8 包</strong>（2968 → 1444 B，<strong>−51%</strong>）；6 KB 消息 <strong>110 → 8 包</strong>；重复段 <strong>60 → 0</strong>。</p>
+        </div>
+        <div class="card accent-cyan">
+          <h3>离线检测缩至单程时延</h3>
+          <p>链路关闭检测由 <strong>18.7–19.8 s</strong> 降至 <strong>0.0 / 0.3 / 0.6 s</strong>（= RTT/2）；线上 <code>lain.candlest.cc</code> 实测私聊端到端 785 ms。</p>
+        </div>
+        <div class="card accent-blue">
+          <h3>诚实的未变化指标</h3>
+          <p>请求时延 p50 恒为 <code>RTT + 0–3 ms</code>（本机协议栈开销 &lt; 1 ms）；静默断网保持 <strong>19.0–20.2 s</strong>（keepalive / R2 兜底）。</p>
+        </div>
+      </div>
+    </div>
+    <div class="slide-foot">
+      <span>环境：ylubu (WSL2, 16核), Node.js v22.22.1, 2026-12-06 02:13 · 原始数据 docs/data/ablation.json</span>
+      <span>Ablation Benchmark</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 7: Overlay Topology & Visuals -->
+  <section class="slide">
+    <div class="slide-head">
+      <div>
+        <div class="slide-tag">06 / Visual Experience &amp; Real-Time Topology</div>
+        <h2 class="slide-title">Lain 视觉主题与覆盖网络实时拓扑</h2>
+      </div>
+      <div class="slide-num">07 / 14</div>
+    </div>
+    <div class="slide-body">
+      <div class="grid-2">
+        <div class="card accent-cyan">
+          <h3>Lain 深色终端视觉与真实入网序列</h3>
+          <ul>
+            <li><strong>原创“WIRED”气质</strong>：深色终端配色、等宽字体、轻量扫描线与轻微故障动效，严格不使用原作素材；完整支持 <code>prefers-reduced-motion</code> 与 <code>aria-*</code>。</li>
+            <li><strong>真实入网动画</strong>：登录页逐行展示真实 <code>overlay</code> 状态（加载 wasm → 获取租约 <code>10.0.0.x</code> → TCP 三次握手完成），不做假进度条。</li>
+            <li><strong>全尺寸响应式</strong>：覆盖手机（≤ 639 px，左栏抽屉）、平板（≤ 1023 px）与桌面宽屏。</li>
+          </ul>
+        </div>
+        <div class="card accent-blue">
+          <h3>网络拓扑实时视图（<code>/api/overlay/stream</code>）</h3>
+          <ul>
+            <li><strong>独立观测通道</strong>：通过普通 HTTP SSE 推送 <code>snapshot</code> 与每 100 ms 批量的 <code>packets</code>（≤ 200/批），不经过覆盖网络，零观测干扰。</li>
+            <li><strong>星型拓扑与逐包着色</strong>：中继居中，浏览器 / Agent 节点 / 服务端区分几何形状，本机节点高亮。</li>
+            <li><strong>语义颜色编码</strong>：
+              <span class="pill green">SYN 绿</span>
+              <span class="pill blue">DATA 蓝</span>
+              <span class="pill">ACK 灰</span>
+              <span class="pill amber">FIN 橙</span>
+              <span class="pill red">RST/ICMP 红</span>
+            </li>
+            <li><strong>安全与故障可观测</strong>：侧栏实时计数转发、ICMP 与各类丢弃（<code>malformed / checksum / spoofed / ttl / unreachable</code>）。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="card">
+        <h3>应用层扩展 · 语音交互（<code>client/features/voice/</code> + <code>server/features/voice.js</code>）</h3>
+        <p>
+          <strong>输入（按住说话）</strong>：<code>MediaRecorder</code>（Opus）按每块 <strong>≤ 32 KiB</strong> 切片（<code>voice:chunk</code> / <code>voice:end</code>）经 Rustack TCP 上传（适配 64 KiB 帧上限），识别文本回填输入框由用户确认发送；未配置服务端 ASR 时自动降级至浏览器 <code>SpeechRecognition</code>。<br />
+          <strong>输出（语音朗读）</strong>：基于 <code>speechSynthesis</code>，机器人每条回复下提供朗读按钮，私聊若叶睦支持「自动朗读」开关。
+        </p>
+      </div>
+    </div>
+    <div class="slide-foot">
+      <span>工作线 A（视觉）、B（拓扑）、E（语音）</span>
+      <span>Visuals &amp; Topology</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 8: Unified AI Personas & Mutsumi -->
+  <section class="slide">
+    <div class="slide-head">
+      <div>
+        <div class="slide-tag">07 / AI Runtime &amp; Privacy</div>
+        <h2 class="slide-title">统一 AI 人设运行时、若叶睦与多 AI 协作</h2>
+      </div>
+      <div class="slide-num">08 / 14</div>
+    </div>
+    <div class="slide-body">
+      <div class="grid-60-40">
+        <div class="card accent-purple">
+          <h3>统一运行时与人设定义（<code>server/agents/personas.js</code>）</h3>
+          <pre style="font-size:12.5px; margin-bottom:10px;">Persona = { id, name, icon, tagline, prompt, tools: 白名单, triggers, memory }
+Runtime = 工具调用循环(Model, Persona, Tools, max 6 steps) → ai:agent 事件 + JSONL 审计</pre>
+          <ul>
+            <li><strong>消除重复与漏洞</strong>：若叶睦（<code>@若叶睦</code>）、群聊助手（<code>@群聊助手</code>）、小火人（<code>@小火人</code>）统一到同一运行时，回复均为正式消息，带各自 <code>icon</code>。</li>
+            <li><strong>统一隐私授权</strong>：所有人设读取群聊必须经 <code>read_chat_history</code>，仅返回<strong>已授权成员 + 触发者登录之后</strong>的发言，未授权内容以 <code>hidden: N</code> 隐藏，杜绝越权读取。</li>
+            <li><strong>工具白名单隔离</strong>：内置 6 项工具（<code>read_chat_history</code> / <code>create_todo</code> / <code>list_todos</code> / <code>post_message</code> / <code>list_nodes</code> / <code>call_node_tool</code>），普通助手禁止调用 <code>call_node_tool</code>。</li>
+          </ul>
+        </div>
+        <div class="card accent-cyan">
+          <h3>多模型适配 &amp; 多 AI 协作室</h3>
+          <ul>
+            <li><strong>多云端模型 + 本地演示</strong>：支持 DeepSeek、智谱 GLM、豆包及 OpenAI 兼容接口；无密钥时「本地演示」由规则驱动真实工具执行。</li>
+            <li><strong>可审计调用链</strong>：每条回复附带可展开的「工具调用记录」（工具名、参数、结果、耗时、模型、触发人），同步追加 <code>data/agent-tool-calls.jsonl</code>；模型未调用 <code>post_message</code> 时由服务端代发并标注。</li>
+            <li><strong>多 AI 协作室</strong>：主持人分工 → 2–5 位自定义专家 <code>Promise.all</code> 并行作答 → 汇总；单专家失败不中断整轮，可随时停止或带结论追问，且不阻塞真人聊天。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <div class="slide-foot">
+      <span>工作线 C（人设统一与授权隔离）</span>
+      <span>AI Personas &amp; Collaboration</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 9: Agent Nodes & bt Ops -->
+  <section class="slide">
+    <div class="slide-head">
+      <div>
+        <div class="slide-tag">08 / Agent Nodes &amp; Server Ops</div>
+        <h2 class="slide-title">Agent 节点与 bt 服务器对话式运维</h2>
+      </div>
+      <div class="slide-num">09 / 14</div>
+    </div>
+    <div class="slide-body">
+      <pre>若叶睦 call_node_tool ──► 服务端校验(调用者 = 所有者) ──► node:call ──► Rustack TCP (10.0.0.x) ──► bt 运维节点执行 ──► node:result</pre>
+      <div class="grid-2">
+        <div class="card accent-amber">
+          <h3>MCP 运维工具集（<code>agent/ops/tools.js</code>）</h3>
+          <table class="compact" style="margin-top:6px;">
+            <thead>
+              <tr><th>工具</th><th>能力</th><th>类别</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>list_services</code></td><td>systemd 服务、docker 容器、nginx 站点状态</td><td><span class="pill green">只读</span></td></tr>
+              <tr><td><code>service_logs</code></td><td><code>journalctl -u</code> / <code>docker logs</code>（N ≤ 200）</td><td><span class="pill green">只读</span></td></tr>
+              <tr><td><code>system_status</code></td><td>负载、内存、磁盘、TLS 证书到期时间</td><td><span class="pill green">只读</span></td></tr>
+              <tr><td><code>restart_service</code></td><td>重启白名单内的服务或容器</td><td><span class="pill amber">需确认</span></td></tr>
+              <tr><td><code>list/run/create_job</code></td><td>systemd timer 定时任务管理</td><td><span class="pill amber">写操作需确认</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card accent-red">
+          <h3>二次确认机制与三层安全边界</h3>
+          <ul>
+            <li><strong>节点内确认闭环（不改服务端）</strong>：写操作首次调用不执行，返回 <code>{ needs_confirmation: true, token, summary }</code>；模型向用户转述摘要，用户确认后携带<strong>一次有效、2 分钟过期、绑定参数</strong>的 <code>token</code> 再次调用才执行。</li>
+            <li><strong>所有者硬隔离</strong>：节点归属专用管理员账号，其他用户调用 <code>list_nodes</code> 返回空列表。</li>
+            <li><strong>OS 级最小权限</strong>：专用低权限系统用户 + 精确 sudoers（仅放行白名单 <code>systemctl restart</code> / <code>journalctl</code>）；白名单 <code>/opt/lain-ops/allowlist.json</code> 明确排除 <code>lain.service</code> 与 <code>sshd</code>；<strong>不提供任意 shell 工具</strong>。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <div class="slide-foot">
+      <span>节点零依赖：仅需 Node.js 22+，自动从服务端下载 rustack.wasm 加入覆盖网络</span>
+      <span>Agent Nodes &amp; Ops</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 10: Demo Screenshots - Visuals & Chat (A) -->
+  <section class="slide">
+    <div class="slide-head">
+      <div>
+        <div class="slide-tag">09 / Live Screenshots · UI &amp; AI Chat</div>
+        <h2 class="slide-title">演示截图：Lain 视觉、多端适配与 AI 交互</h2>
+      </div>
+      <div class="slide-num">10 / 14</div>
+    </div>
+    <div class="slide-body">
+      <div class="grid-3">
+        <div class="shot-slot">
+          <img src="../docs/shots/a-login.png" alt="登录页与入网动画" onerror="this.parentElement.classList.add('missing')" />
+          <div class="shot-placeholder">
+            <strong>[ 截图占位 · 工作线 A ]</strong>
+            <span>登录页与真实覆盖网络入网序列动画</span>
+            <code>docs/shots/a-login.png</code>
+          </div>
+          <div class="shot-caption"><span>入网序列与租约</span><code>a-login.png</code></div>
+        </div>
+        <div class="shot-slot">
+          <img src="../docs/shots/a-chat-mutsumi.png" alt="群聊若叶睦与工具调用记录" onerror="this.parentElement.classList.add('missing')" />
+          <div class="shot-placeholder">
+            <strong>[ 截图占位 · 工作线 A ]</strong>
+            <span>公共群聊：若叶睦回复、授权按钮与工具调用记录</span>
+            <code>docs/shots/a-chat-mutsumi.png</code>
+          </div>
+          <div class="shot-caption"><span>@若叶睦与调用记录</span><code>a-chat-mutsumi.png</code></div>
+        </div>
+        <div class="shot-slot">
+          <img src="../docs/shots/a-ai-room.png" alt="多AI协作室与移动端" onerror="this.parentElement.classList.add('missing')" />
+          <div class="shot-placeholder">
+            <strong>[ 截图占位 · 工作线 A ]</strong>
+            <span>多 AI 协作室并行发言树 / 手机宽度抽屉适配</span>
+            <code>docs/shots/a-ai-room.png</code>
+          </div>
+          <div class="shot-caption"><span>多 AI 协作与响应式</span><code>a-ai-room.png</code></div>
+        </div>
+      </div>
+      <p style="margin:0; font-size:13px; color:var(--dim); font-family:var(--mono);">
+        提示：各工作线合入截图至 <code>docs/shots/a-*.png</code> 后，刷新本页即可自动加载显示（详见 <code>slides/README.md</code>）。
+      </p>
+    </div>
+    <div class="slide-foot">
+      <span>线上实机复现：https://lain.candlest.cc</span>
+      <span>Screenshots (1/2)</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 11: Demo Screenshots - Topology (B) & Ops (D) -->
+  <section class="slide">
+    <div class="slide-head">
+      <div>
+        <div class="slide-tag">10 / Live Screenshots · Topology &amp; Ops</div>
+        <h2 class="slide-title">演示截图：实时网络拓扑与 bt 服务器运维</h2>
+      </div>
+      <div class="slide-num">11 / 14</div>
+    </div>
+    <div class="slide-body">
+      <div class="grid-2">
+        <div class="shot-slot" style="min-height:280px;">
+          <img src="../docs/shots/b-topology.png" alt="覆盖网络实时拓扑视图" style="height:245px;" onerror="this.parentElement.classList.add('missing')" />
+          <div class="shot-placeholder" style="min-height:245px;">
+            <strong>[ 截图占位 · 工作线 B ]</strong>
+            <span>网络拓扑实时视图：中继居中、节点环绕、TCP 数据/ACK 流动与 ICMP 红点动画</span>
+            <code>docs/shots/b-topology.png</code>
+          </div>
+          <div class="shot-caption"><span>实时拓扑与逐包统计</span><code>docs/shots/b-topology.png</code></div>
+        </div>
+        <div class="shot-slot" style="min-height:280px;">
+          <img src="../docs/shots/d-ops-confirm.png" alt="bt 服务器运维与二次确认" style="height:245px;" onerror="this.parentElement.classList.add('missing')" />
+          <div class="shot-placeholder" style="min-height:245px;">
+            <strong>[ 截图占位 · 工作线 D ]</strong>
+            <span>bt 运维闭环：list_services → service_logs → restart_service 二次确认 token 执行</span>
+            <code>docs/shots/d-ops-confirm.png</code>
+          </div>
+          <div class="shot-caption"><span>bt 运维节点与二次确认</span><code>docs/shots/d-ops-confirm.png</code></div>
+        </div>
+      </div>
+      <p style="margin:0; font-size:13px; color:var(--dim); font-family:var(--mono);">
+        提示：将工作线 B、D 验收截图命名为 <code>docs/shots/b-topology.png</code> 与 <code>docs/shots/d-ops-confirm.png</code> 即可自动呈现。
+      </p>
+    </div>
+    <div class="slide-foot">
+      <span>对应录屏分镜 S03 / S04 / S07</span>
+      <span>Screenshots (2/2)</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 12: Engineering & Testing -->
+  <section class="slide">
+    <div class="slide-head">
+      <div>
+        <div class="slide-tag">11 / Engineering &amp; Quality</div>
+        <h2 class="slide-title">自动化测试与生产部署</h2>
+      </div>
+      <div class="slide-num">12 / 14</div>
+    </div>
+    <div class="slide-body">
+      <div class="grid-3">
+        <div class="card accent-cyan">
+          <h3>Rust 协议栈测试（16 项）</h3>
+          <ul>
+            <li>MSS 选项协商与跨 MTU 兼容</li>
+            <li>延迟确认与应答捎带</li>
+            <li>RFC 6298 RTO 估计、Karn 与 R2</li>
+            <li>单段承载 60 KB 大帧</li>
+            <li>ICMP 中止连接 &amp; 拒绝非网关伪造</li>
+            <li><code>TcpTuning</code> 开关还原基线行为</li>
+          </ul>
+        </div>
+        <div class="card accent-green">
+          <h3>Node 端到端测试</h3>
+          <ul>
+            <li>真实 Rustack.wasm 链路（无 root）</li>
+            <li>拆包/粘包、跨块 UTF-8、坏帧隔离</li>
+            <li>链路关闭（&lt;2 s）、静默断网（&lt;20 s）、FIN</li>
+            <li>中继源地址校验、TTL、校验和、不可达</li>
+            <li>AI 授权隔离、人设白名单、协作并行</li>
+            <li>运维白名单与确认 token、语音分片重组</li>
+          </ul>
+        </div>
+        <div class="card accent-blue">
+          <h3>线上部署与可复现性</h3>
+          <ul>
+            <li><strong>线上节点</strong>：阿里云 bt（2 核 1.8 GiB）</li>
+            <li><strong>服务架构</strong>：<code>systemd</code>（<code>127.0.0.1:8090</code>）+ <code>nginx</code> HTTPS / WSS 反向代理</li>
+            <li><strong>持久化</strong>：SQLite 账号库 + <code>agent-tool-calls.jsonl</code> 审计日志</li>
+            <li><strong>基准可复现</strong>：<code>npm run bench</code> 一键跑 5 配置 × 3 RTT 消融实验</li>
+          </ul>
+        </div>
+      </div>
+      <pre style="font-size:12.5px;">source ~/.cargo/env &amp;&amp; npm run build &amp;&amp; npm test &amp;&amp; npm run test:rust   # 每次合并的硬性门禁</pre>
+    </div>
+    <div class="slide-foot">
+      <span>不引入重型框架，零特权要求即可在任意机器运行完整协议栈与测试</span>
+      <span>Engineering &amp; Quality</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 13: Parallel Workstreams & Division -->
+  <section class="slide">
+    <div class="slide-head">
+      <div>
+        <div class="slide-tag">12 / Team Division &amp; Workflow</div>
+        <h2 class="slide-title">六线并行分工与工程协作纪律</h2>
+      </div>
+      <div class="slide-num">13 / 14</div>
+    </div>
+    <div class="slide-body">
+      <table class="compact">
+        <thead>
+          <tr>
+            <th>工作线</th>
+            <th>分支</th>
+            <th>核心职责</th>
+            <th>文件归属（按目录隔离）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>A · 视觉</strong></td><td><code>ws/A</code></td><td>Lain 终端主题、入网动画、三端响应式</td><td><code>client/style.css</code>, <code>App.vue</code>, <code>Ai*.vue</code>, <code>index.html</code></td></tr>
+          <tr><td><strong>B · 拓扑</strong></td><td><code>ws/B</code></td><td>SSE 拓扑流、实时包动画与丢弃统计</td><td><code>server/overlay-stream.js</code>, <code>client/features/overlay/</code></td></tr>
+          <tr><td><strong>C · 人设</strong></td><td><code>ws/C</code></td><td>统一 AI 运行时、授权隔离、工具白名单</td><td><code>server/ai-*.js</code>, <code>server/agents/</code>, <code>shared/ai.js</code></td></tr>
+          <tr><td><strong>D · 运维</strong></td><td><code>ws/D</code></td><td>bt 服务器 MCP 运维节点、白名单与二次确认</td><td><code>agent/ops/</code>, <code>deploy/ops-*</code>, <code>test/ops-*.test.js</code></td></tr>
+          <tr><td><strong>E · 语音</strong></td><td><code>ws/E</code></td><td>Opus 分块语音识别、浏览器降级与朗读</td><td><code>client/features/voice/</code>, <code>server/features/voice.js</code></td></tr>
+          <tr><td><strong>F · 材料</strong></td><td><code>ws/F</code></td><td>15 分钟录屏分镜、自包含 PPT、文档收尾</td><td><code>docs/demo-script.md</code>, <code>slides/</code></td></tr>
+          <tr><td><strong>集成者</strong></td><td><code>feature/ai-mutsumi</code></td><td>扩展点接口、Rustack 核心、分批合并与部署</td><td><code>rustack/</code> 及跨线协调、端到端验收</td></tr>
+        </tbody>
+      </table>
+      <div class="grid-3">
+        <div class="card"><p><strong>独立 Git Worktree</strong>：各线在独立目录与端口运行，互不阻塞构建与测试。</p></div>
+        <div class="card"><p><strong>扩展点 + 请求单</strong>：新功能走 <code>features/</code> 注册；跨线改动写入 <code>docs/requests/</code> 由集成者统一落盘。</p></div>
+        <div class="card"><p><strong>安全红线</strong>：<code>.env</code> 密钥与测试账号密码严禁入库、打印或出现在录屏中。</p></div>
+      </div>
+    </div>
+    <div class="slide-foot">
+      <span>来源：docs/parallel-plan.md</span>
+      <span>Division &amp; Workflow</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 14: Summary & Q&A -->
+  <section class="slide">
+    <div class="slide-body cover" style="align-items:flex-start;">
+      <div class="cover-badge"><span>● END OF TRANSMISSION // Q&amp;A</span></div>
+      <h1>感谢聆听 · <span>欢迎体验</span></h1>
+      <p class="cover-sub">
+        从自研 98 KB wasm 用户态 TCP/IP 协议栈与消融验证，到实时拓扑可视化、<br />
+        可审计隐私隔离的多 AI 人设，再到带二次确认的对话式服务器运维。
+      </p>
+      <div class="grid-3" style="width:100%; margin-top:8px;">
+        <div class="card accent-cyan">
+          <h3>线上地址</h3>
+          <p><code>https://lain.candlest.cc</code><br />支持电脑、平板、手机浏览器直接入网</p>
+        </div>
+        <div class="card accent-green">
+          <h3>技术文档与数据</h3>
+          <p><code>docs/network-optimization.md</code><br /><code>docs/demo-script.md</code>（15 分钟分镜）</p>
+        </div>
+        <div class="card accent-blue">
+          <h3>快速验证</h3>
+          <p><code>npm test</code> &amp; <code>npm run test:rust</code><br /><code>npm run bench</code>（复现消融实验）</p>
+        </div>
+      </div>
+    </div>
+    <div class="slide-foot">
+      <span>Rustack Overlay Chatroom · Present Day, Present Time</span>
+      <span>14 / 14</span>
+    </div>
+  </section>
+
+</main>
+
+<div class="progress" id="progress"></div>
+<div class="hud">
+  <button type="button" id="btn-prev" title="上一页 (←)">← Prev</button>
+  <button type="button" id="btn-next" title="下一页 (→ / Space)">Next →</button>
+  <button type="button" id="btn-fs" title="全屏 (F)">Fullscreen</button>
+  <button type="button" id="btn-print" title="打印 / 导出 PDF (P)">PDF</button>
+</div>
+
+<script>
+(() => {
+  const slides = Array.from(document.querySelectorAll('.slide'));
+  const progress = document.getElementById('progress');
+  let index = 0;
+
+  function parseHash() {
+    const m = location.hash.match(/^#(\d+)$/);
+    if (!m) return 0;
+    const n = parseInt(m[1], 10) - 1;
+    return Math.max(0, Math.min(slides.length - 1, n));
+  }
+
+  function show(next) {
+    index = Math.max(0, Math.min(slides.length - 1, next));
+    slides.forEach((s, i) => s.classList.toggle('active', i === index));
+    progress.style.width = `${((index + 1) / slides.length) * 100}%`;
+    const numEl = slides[index].querySelector('.slide-num');
+    if (numEl) {
+      numEl.textContent = `${String(index + 1).padStart(2, '0')} / ${String(slides.length).padStart(2, '0')}`;
+    }
+    history.replaceState(null, '', `#${index + 1}`);
+  }
+
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.();
+    } else {
+      document.exitFullscreen?.();
+    }
+  }
+
+  document.getElementById('btn-prev').addEventListener('click', () => show(index - 1));
+  document.getElementById('btn-next').addEventListener('click', () => show(index + 1));
+  document.getElementById('btn-fs').addEventListener('click', toggleFullscreen);
+  document.getElementById('btn-print').addEventListener('click', () => window.print());
+
+  window.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault();
+      show(index + 1);
+    } else if (e.key === 'ArrowLeft' || e.key === 'PageUp' || e.key === 'Backspace') {
+      e.preventDefault();
+      show(index - 1);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      show(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      show(slides.length - 1);
+    } else if (e.key === 'f' || e.key === 'F') {
+      e.preventDefault();
+      toggleFullscreen();
+    } else if (e.key === 'p' || e.key === 'P') {
+      e.preventDefault();
+      window.print();
+    }
+  });
+
+  window.addEventListener('hashchange', () => show(parseHash()));
+  show(parseHash());
+})();
+</script>
+</body>
+</html>
