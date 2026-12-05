@@ -1,21 +1,29 @@
 import { existsSync, mkdirSync } from 'node:fs'
-import { createServer } from '../shared/net.js'
-import { dirname, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { once } from 'node:events'
 import { createFrameDecoder, encodeFrame } from '../shared/frames.js'
+import { loadRustack } from '../shared/overlay/load-node.js'
+import { createOverlayServer } from '../shared/overlay/net.js'
+import { OverlayNode } from '../shared/overlay/node.js'
+import { attachLocal, Relay, SERVER_IP } from '../shared/overlay/relay.js'
 import { ChatError, createChat } from './chat.js'
 import { openAccounts } from './accounts.js'
+import { createWebServer } from './web.js'
 
-export function createChatServer(databasePath, { models } = {}) {
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+
+// 聊天服务本身与传输无关：createServer 由调用方提供（覆盖网络节点上的 Rustack TCP）。
+export function createChatServer(databasePath, { models, agentLog, createServer, relay = null }) {
   const accounts = openAccounts(databasePath)
-  const chat = createChat(accounts, models)
+  const chat = createChat(accounts, models, { agentLog, relay })
   const connections = new Map()
   const server = createServer((socket) => {
     socket.setNoDelay(true)
     socket.setKeepAlive(true, 15_000)
     const session = {
       user: null,
+      address: socket.remoteAddress ?? null,
       isOpen: () => !socket.destroyed,
       send(message) {
         if (socket.destroyed) return
@@ -68,7 +76,7 @@ export function createChatServer(databasePath, { models } = {}) {
   }
 
   return {
-    async listen(port, host = '127.0.0.1') {
+    async listen(port, host) {
       const listening = once(server, 'listening')
       server.listen({ port, host })
       await listening
@@ -88,24 +96,72 @@ export function createChatServer(databasePath, { models } = {}) {
   }
 }
 
+/**
+ * 启动完整服务端：覆盖网络中继、服务端节点（10.0.0.2）上的聊天服务、HTTP/WebSocket 入口。
+ *
+ *   浏览器 ──HTTP──▶ 静态页面
+ *   浏览器 ──WS /relay──▶ Relay ──▶ 服务端节点 Rustack TCP :chatPort ──▶ createChat
+ *
+ * tcp 为服务端节点的 TCP 配置（见 OverlayNode.create），仅基准测试的消融实验需要。
+ */
+export async function startServer({
+  databasePath = ':memory:', models, agentLog, chatPort = 7000, httpPort = 8080, host = '0.0.0.0',
+  root = join(projectRoot, 'dist'), tcp,
+} = {}) {
+  const module = await loadRustack()
+  const relay = await Relay.create(module)
+  const node = await OverlayNode.create(module, SERVER_IP, tcp)
+  attachLocal(relay, node, { ip: SERVER_IP, label: 'chat-server' })
+  const chat = createChatServer(databasePath, {
+    models, agentLog, relay, createServer: (handler) => createOverlayServer(node, handler),
+  })
+  const web = createWebServer({ root, relay, chatPort })
+  try {
+    await chat.listen(chatPort)
+    const address = await web.listen(httpPort, host)
+    return {
+      relay,
+      node,
+      address,
+      url: `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${address.port}`,
+      async close() {
+        await web.close()
+        await chat.close()
+        node.close()
+      },
+    }
+  } catch (error) {
+    await web.close().catch(() => {})
+    await chat.close()
+    node.close()
+    throw error
+  }
+}
+
+function portFrom(name, fallback) {
+  const port = Number(process.env[name] ?? fallback)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`${name} 须为 1–65535 的整数。`)
+  return port
+}
+
 async function main() {
   if (existsSync('.env')) process.loadEnvFile('.env')
   const databasePath = resolve(process.env.CHAT_DB ?? 'data/accounts.sqlite')
-  const port = Number(process.env.CHAT_PORT ?? 7000)
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error('CHAT_PORT 须为 1–65535 的整数。')
-  }
   mkdirSync(dirname(databasePath), { recursive: true })
-  const server = createChatServer(databasePath)
-  try {
-    const address = await server.listen(port)
-    console.log(`聊天室监听 ${address.address}:${address.port}`)
-  } catch (error) {
-    await server.close()
-    throw error
-  }
+  // 若叶睦的每次工具调用都追加到这个 JSONL 文件，便于验收时展示真实调用记录。
+  const agentLog = resolve(process.env.AGENT_LOG ?? join(dirname(databasePath), 'agent-tool-calls.jsonl'))
+  const server = await startServer({
+    databasePath,
+    agentLog,
+    chatPort: portFrom('CHAT_PORT', 7000),
+    httpPort: portFrom('HTTP_PORT', 8080),
+    host: process.env.HTTP_HOST ?? '0.0.0.0',
+  })
+  console.log(`覆盖网络 ${server.relay.snapshot().network}，聊天服务 ${SERVER_IP}:${portFrom('CHAT_PORT', 7000)}（Rustack TCP）`)
+  console.log(`网页入口 http://${server.address.address}:${server.address.port}`)
+  console.log(`工具调用记录写入 ${agentLog}`)
   for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.once(signal, () => void server.close())
+    process.once(signal, () => void server.close().then(() => process.exit(0)))
   }
 }
 

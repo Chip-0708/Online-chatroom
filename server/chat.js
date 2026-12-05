@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { PUBLIC_CONVERSATION, privateConversationId } from '../shared/messages.js'
 
+import { AI_CHARACTERS, isAiCharacterId } from '../shared/ai.js'
+import { CHARACTER_USER, createCharacters } from './ai-characters.js'
 import { createChatAssistants } from './ai-assistants.js'
+import { createAgentNodes } from './agent-nodes.js'
 import { createModels } from './ai-models.js'
 import { createTeamChat } from './ai-team.js'
 import { ChatError } from './chat-error.js'
+import { FEATURES } from './features/index.js'
 
 export { ChatError } from './chat-error.js'
 
@@ -25,10 +29,49 @@ function credentials(payload, { register = false } = {}) {
   return { name, password }
 }
 
-export function createChat(accounts, models = createModels()) {
+export function createChat(accounts, models = createModels(), { agentLog, relay = null, features = FEATURES } = {}) {
   const online = new Map()
   const assistants = createChatAssistants(models)
   const team = createTeamChat(models)
+  const agentNodes = createAgentNodes({
+    onChange(ownerId) {
+      online.get(ownerId)?.send({ type: 'nodes', nodes: agentNodes.list(ownerId) })
+    },
+  })
+  const characters = createCharacters(models, { everyone: () => online.values(), logFile: agentLog, agentNodes })
+
+  // 功能模块（server/features/）：按请求类型分发，并接收登录、断开和公共消息事件。
+  const context = {
+    online,
+    models,
+    agentNodes,
+    relay,
+    ChatError,
+    broadcast(event) {
+      for (const session of online.values()) if (session.isOpen()) session.send(event)
+    },
+    sendTo(userId, event) {
+      const session = online.get(userId)
+      if (session?.isOpen()) session.send(event)
+    },
+  }
+  const modules = features.map((create) => create(context))
+  const handlers = new Map()
+  for (const module of modules) {
+    for (const [type, handler] of Object.entries(module.requests ?? {})) {
+      if (handlers.has(type)) throw new Error(`请求类型 ${type} 被重复注册`)
+      handlers.set(type, { handler, open: module.publicRequests?.includes(type) ?? false })
+    }
+  }
+  function notify(hook, ...args) {
+    for (const module of modules) {
+      try {
+        module[hook]?.(...args)
+      } catch (error) {
+        console.error(`[${module.name ?? 'feature'}] ${hook}:`, error)
+      }
+    }
+  }
 
   function publishPresence() {
     const users = Array.from(online.values(), (session) => session.user)
@@ -45,6 +88,25 @@ export function createChat(accounts, models = createModels()) {
 
     const { user } = session
     const to = payload.to
+    const providerId = payload.assistantProvider ?? 'demo'
+
+    // 私聊 AI 角色：消息只回给发送者，由角色模块生成回复。
+    if (isAiCharacterId(to)) {
+      if (!AI_CHARACTERS.some((character) => character.id === to)) {
+        throw new ChatError('INVALID_RECIPIENT', '找不到这个 AI 角色。')
+      }
+      const message = {
+        messageId: randomUUID(),
+        conversationId: privateConversationId(user.id, to),
+        sender: user,
+        recipient: CHARACTER_USER,
+        text,
+        sentAt: new Date().toISOString(),
+      }
+      session.send({ type: 'message', message })
+      characters.direct(session, message, providerId)
+      return
+    }
     let conversationId = PUBLIC_CONVERSATION
     let recipient = null
 
@@ -76,7 +138,11 @@ export function createChat(accounts, models = createModels()) {
       for (const target of recipients) if (target.isOpen()) target.send(update)
     }
     broadcast(event)
-    assistants.record(event.message, participants, broadcast, payload.assistantProvider ?? 'demo')
+    assistants.record(event.message, participants, broadcast, providerId)
+    if (!recipient) {
+      characters.observePublic(session, event.message, providerId)
+      notify('onPublicMessage', session, event.message)
+    }
   }
 
   return {
@@ -91,7 +157,7 @@ export function createChat(accounts, models = createModels()) {
           return null
         }
         case 'login': {
-          if (session.user) throw new ChatError('ALREADY_LOGGED_IN', '当前连接已经登录。')
+          if (session.user || agentNodes.isNode(session)) throw new ChatError('ALREADY_LOGGED_IN', '当前连接已经登录。')
           const { name, password } = credentials(payload)
           const user = await accounts.authenticate(name, password)
           if (!user) throw new ChatError('INVALID_CREDENTIALS', '账号或密码错误。')
@@ -103,29 +169,60 @@ export function createChat(accounts, models = createModels()) {
           session.user = user
           online.set(user.id, session)
           assistants.connect(session)
+          characters.connect(session)
           publishPresence()
+          notify('onLogin', session)
           return user
         }
+        // Agent 节点：以所有者账号认证，但不进入在线列表。
+        case 'node:attach': {
+          if (session.user || agentNodes.isNode(session)) throw new ChatError('ALREADY_LOGGED_IN', '当前连接已经登录。')
+          const { name, password } = credentials(payload)
+          const owner = await accounts.authenticate(name, password)
+          if (!owner) throw new ChatError('INVALID_CREDENTIALS', '账号或密码错误。')
+          if (!session.isOpen()) return null
+          return agentNodes.attach(session, owner, payload.node)
+        }
+        case 'node:result':
+          if (!agentNodes.isNode(session)) throw new ChatError('NOT_A_NODE', '当前连接不是 Agent 节点。')
+          agentNodes.result(session, payload)
+          return null
         case 'send':
         case 'ai:catalog':
         case 'ai:start':
         case 'ai:stop':
+        case 'ai:consent':
           if (!session.user) throw new ChatError('LOGIN_REQUIRED', '请先登录。')
-          if (type === 'ai:catalog') return { providers: models.catalog, defaultAssistant: models.defaultAssistant }
+          if (type === 'ai:catalog') {
+            return {
+              providers: models.catalog,
+              defaultAssistant: models.defaultAssistant,
+              consent: characters.consent(),
+              nodes: agentNodes.list(session.user.id),
+            }
+          }
+          if (type === 'ai:consent') return characters.setConsent(session, payload?.granted)
           if (type === 'ai:start') return team.start(session, payload)
           if (type === 'ai:stop') return team.stop(session, payload?.runId)
           publishMessage(session, payload)
           return null
-        default:
-          throw new ChatError('UNKNOWN_REQUEST', '服务端不支持该操作。')
+        default: {
+          const entry = handlers.get(type)
+          if (!entry) throw new ChatError('UNKNOWN_REQUEST', '服务端不支持该操作。')
+          if (!entry.open && !session.user) throw new ChatError('LOGIN_REQUIRED', '请先登录。')
+          return (await entry.handler(session, payload)) ?? null
+        }
       }
     },
 
     disconnect(session) {
+      agentNodes.detach(session)
+      notify('onDisconnect', session)
       if (session.user && online.get(session.user.id) === session) {
         online.delete(session.user.id)
         team.disconnect(session)
         assistants.disconnect(session)
+        characters.disconnect(session)
         publishPresence()
       }
     },

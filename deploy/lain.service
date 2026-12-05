@@ -1,0 +1,23 @@
+[Unit]
+Description=lain.candlest.cc Rustack overlay chatroom
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=lain
+Group=lain
+WorkingDirectory=/opt/lain/app
+EnvironmentFile=/opt/lain/.env
+Environment=NODE_ENV=production HTTP_HOST=127.0.0.1 HTTP_PORT=8090 CHAT_DB=/opt/lain/data/accounts.sqlite AGENT_LOG=/opt/lain/data/agent-tool-calls.jsonl
+ExecStart=/opt/node22/bin/node --disable-warning=ExperimentalWarning server/index.js
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/lain/data
+PrivateTmp=true
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

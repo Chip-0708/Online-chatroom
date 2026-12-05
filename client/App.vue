@@ -1,8 +1,9 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue'
 import { PUBLIC_CONVERSATION, privateConversationId } from '../shared/messages.js'
-import { AI_CONVERSATION, ASSISTANT_BUBBLE_MS, SOCIAL_ASSISTANTS } from '../shared/ai.js'
+import { AI_CHARACTERS, AI_CONVERSATION, ASSISTANT_BUBBLE_MS, MUTSUMI, SOCIAL_ASSISTANTS } from '../shared/ai.js'
 import AiRoom from './AiRoom.vue'
+import { FEATURES } from './features/index.js'
 
 const user = ref(null)
 const users = ref([])
@@ -28,14 +29,39 @@ const authBusy = ref(false)
 const authError = ref('')
 const authNotice = ref('')
 const sending = ref(false)
+const agentRuns = reactive(new Map())
+const agentErrors = reactive(new Map())
+const consentIds = ref([])
+const consentBusy = ref(false)
+const overlay = ref(window.chat.status())
+const myNodes = ref([])
+const drawerOpen = ref(false)
+const agentErrorTimers = new Map()
 let unsubscribe
+
+// 功能扩展点（client/features/）：左栏工具、主区域视图、输入区按钮、消息下方按钮。
+const viewFeatures = FEATURES.filter((feature) => feature.view)
+const actionFeatures = FEATURES.filter((feature) => feature.composerAction)
+const messageFeatures = FEATURES.filter((feature) => feature.messageAction)
+const featureKey = (feature) => `feature:${feature.id}`
+const showingFeature = computed(() => viewFeatures.some((feature) => selected.value === featureKey(feature)))
 
 const publicChat = { id: PUBLIC_CONVERSATION, name: '公共聊天室', peer: null }
 const activeChat = computed(() => privateChats.get(selected.value) ?? publicChat)
 const onlinePeers = computed(() => users.value.filter((person) => person.id !== user.value?.id))
+const isBotChat = computed(() => Boolean(activeChat.value.peer?.bot))
 const peerOnline = computed(() => (
-  activeChat.value.peer && users.value.some((person) => person.id === activeChat.value.peer.id)
+  activeChat.value.peer && (isBotChat.value || users.value.some((person) => person.id === activeChat.value.peer.id))
 ))
+const humanChats = computed(() => [...privateChats.values()].filter((chat) => !chat.peer.bot))
+const consentGranted = computed(() => consentIds.value.includes(user.value?.id))
+const consentNames = computed(() => users.value.filter((person) => consentIds.value.includes(person.id)).map((person) => person.name))
+const activeRun = computed(() => {
+  let latest
+  for (const run of agentRuns.values()) if (run.conversationId === selected.value && run.status === 'running') latest = run
+  return latest
+})
+const characterMention = MUTSUMI.mention
 const currentMessages = computed(() => messages.get(selected.value) ?? [])
 const assistant = computed(() => SOCIAL_ASSISTANTS[activeChat.value.peer ? 'private' : 'public'])
 const visibleBubble = computed(() => assistantBubbles.get(selected.value))
@@ -58,6 +84,12 @@ function resetSession() {
   }
   assistantBubbles.clear()
   assistantNotices.clear()
+  agentRuns.clear()
+  agentErrors.clear()
+  for (const timer of agentErrorTimers.values()) clearTimeout(timer)
+  agentErrorTimers.clear()
+  consentIds.value = []
+  myNodes.value = []
   providers.value = []
   catalogError.value = ''
   assistantProvider.value = 'demo'
@@ -98,6 +130,48 @@ function handleAssistant(event) {
   bubbleTimers.set(id, setTimeout(() => dismissBubble(id), status === 'running' ? 45_000 : ASSISTANT_BUBBLE_MS))
 }
 
+function handleAgentRun(event) {
+  agentRuns.set(event.runId, event)
+  if (agentRuns.size > 60) agentRuns.delete(agentRuns.keys().next().value)
+  if (event.conversationId.startsWith('dm:')) rememberPrivateChat(MUTSUMI, event.conversationId)
+  if (event.status === 'error') {
+    const id = event.conversationId
+    clearTimeout(agentErrorTimers.get(id))
+    agentErrors.set(id, `若叶睦没有回复：${event.error}`)
+    agentErrorTimers.set(id, setTimeout(() => {
+      agentErrors.delete(id)
+      agentErrorTimers.delete(id)
+    }, 8000))
+  }
+}
+
+function askAboutNode(node) {
+  const id = rememberPrivateChat(MUTSUMI)
+  selected.value = id
+  drawerOpen.value = false
+  if (!drafts.get(id)) drafts.set(id, `看看 ${node.name} 的状态`)
+  void nextTick(() => composer.value?.focus())
+}
+
+function runFor(message) {
+  return message.agentRunId ? agentRuns.get(message.agentRunId) : null
+}
+
+function formatArgs(value) {
+  return typeof value === 'string' ? value : JSON.stringify(value, null, 1)
+}
+
+async function toggleConsent() {
+  if (consentBusy.value) return
+  consentBusy.value = true
+  try {
+    const response = await window.chat.setAiConsent(!consentGranted.value)
+    if (response.ok) consentIds.value = response.result.userIds
+  } finally {
+    consentBusy.value = false
+  }
+}
+
 function handleEvent(event) {
   if (event.type === 'presence') {
     users.value = event.users
@@ -114,6 +188,14 @@ function handleEvent(event) {
     aiRoom.value?.receive(event)
   } else if (event.type === 'ai:assistant' && user.value) {
     handleAssistant(event)
+  } else if (event.type === 'ai:agent') {
+    handleAgentRun(event)
+  } else if (event.type === 'ai:consent') {
+    consentIds.value = event.userIds
+  } else if (event.type === 'nodes') {
+    myNodes.value = event.nodes
+  } else if (event.type === 'overlay') {
+    overlay.value = event
   } else if (event.type === 'disconnected' && user.value) {
     resetSession()
     authNotice.value = '连接已断开，请重新登录。'
@@ -129,6 +211,8 @@ onUnmounted(() => {
     for (const timer of timers.values()) clearTimeout(timer)
   }
 })
+
+watch(selected, () => { drawerOpen.value = false })
 
 watch([selected, () => currentMessages.value.length], async ([id], [previousId]) => {
   const list = messageList.value
@@ -185,14 +269,15 @@ async function loadCatalog(account) {
     }
     providers.value = response.result.providers
     assistantProvider.value = response.result.defaultAssistant
+    consentIds.value = response.result.consent ?? []
+    myNodes.value = response.result.nodes ?? []
   } catch {
     if (user.value === account) catalogError.value = '无法读取模型配置，请重新登录。'
   }
 }
 
-function insertMention() {
+function insertMention(mention = assistant.value.mention) {
   const field = composer.value
-  const mention = assistant.value.mention
   const start = field.selectionStart ?? draft.value.length
   const end = field.selectionEnd ?? start
   const prefix = draft.value.slice(0, start)
@@ -229,6 +314,25 @@ async function sendMessage() {
   }
 }
 
+provide('app', {
+  chat: window.chat,
+  user,
+  users,
+  selected,
+  overlay,
+  assistantProvider,
+  sendText(text) {
+    draft.value = text
+    return sendMessage()
+  },
+  setDraft(text) {
+    draft.value = text
+  },
+  open(id) {
+    selected.value = id
+  },
+})
+
 function onComposerKeydown(event) {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return
   event.preventDefault()
@@ -242,6 +346,15 @@ function onComposerKeydown(event) {
       <div class="app-mark" aria-hidden="true">#</div>
       <h1 id="auth-title">TCP 聊天室</h1>
       <p class="auth-intro">{{ registering ? '创建账号' : '登录以进入聊天室' }}</p>
+      <p class="overlay-status" :class="'overlay-' + overlay.state" role="status">
+        <span class="status-dot" aria-hidden="true"></span>
+        <template v-if="overlay.state === 'online'">
+          本机节点 <code>{{ overlay.ip }}</code> → 服务端 <code>{{ overlay.server }}:{{ overlay.port }}</code> · Rustack TCP
+        </template>
+        <template v-else-if="overlay.state === 'offline'">与中继的连接已断开，请刷新页面。</template>
+        <template v-else-if="overlay.state === 'error'">{{ overlay.message }}</template>
+        <template v-else>正在加入覆盖网络…</template>
+      </p>
       <form class="auth-form" @submit.prevent="submitAuth">
         <label for="account">账号</label>
         <input
@@ -267,8 +380,11 @@ function onComposerKeydown(event) {
     </section>
   </main>
 
-  <main v-else class="chat-layout">
-    <aside class="sidebar" aria-label="会话和成员">
+  <main v-else class="chat-layout" :class="{ 'drawer-open': drawerOpen }">
+    <button type="button" class="drawer-toggle" :aria-expanded="drawerOpen" aria-controls="sidebar"
+      aria-label="打开会话列表" @click="drawerOpen = !drawerOpen">☰</button>
+    <div class="drawer-backdrop" aria-hidden="true" @click="drawerOpen = false"></div>
+    <aside id="sidebar" class="sidebar" aria-label="会话和成员">
       <div class="sidebar-brand">
         <span class="app-mark" aria-hidden="true">#</span>
         <span>TCP 聊天室</span>
@@ -296,10 +412,49 @@ function onComposerKeydown(event) {
           </button>
         </section>
 
-        <section v-if="privateChats.size" class="nav-section">
+        <section v-if="viewFeatures.length" class="nav-section">
+          <h2>工具</h2>
+          <button
+            v-for="feature in viewFeatures" :key="feature.id" type="button" class="nav-row feature-nav"
+            :class="{ selected: selected === featureKey(feature) }"
+            :aria-current="selected === featureKey(feature) ? 'true' : undefined"
+            @click="selected = featureKey(feature)"
+          >
+            <span class="nav-icon" aria-hidden="true">{{ feature.icon ?? '◇' }}</span>
+            <span class="nav-name">{{ feature.label }}</span>
+          </button>
+        </section>
+
+        <section class="nav-section">
+          <h2>AI 角色</h2>
+          <button
+            v-for="character in AI_CHARACTERS" :key="character.id" type="button" class="nav-row character-row"
+            :class="{ selected: activeChat.peer?.id === character.id }"
+            :aria-current="activeChat.peer?.id === character.id ? 'true' : undefined"
+            @click="selected = rememberPrivateChat(character); drawerOpen = false"
+          >
+            <span class="nav-icon character-icon" aria-hidden="true">{{ character.icon }}</span>
+            <span class="nav-name">{{ character.name }}</span>
+            <span class="bot-badge">AI</span>
+          </button>
+        </section>
+
+        <section v-if="myNodes.length" class="nav-section">
+          <h2>我的节点 <span>{{ myNodes.length }}</span></h2>
+          <button
+            v-for="node in myNodes" :key="node.id" type="button" class="nav-row node-row"
+            :title="`工具：${node.tools.map((tool) => tool.name).join('、')}`" @click="askAboutNode(node)"
+          >
+            <span class="nav-icon node-icon" aria-hidden="true">◆</span>
+            <span class="nav-name">{{ node.name }}</span>
+            <span class="node-ip">{{ node.ip }}</span>
+          </button>
+        </section>
+
+        <section v-if="humanChats.length" class="nav-section">
           <h2>私聊</h2>
           <button
-            v-for="chat in privateChats.values()" :key="chat.id" type="button" class="nav-row"
+            v-for="chat in humanChats" :key="chat.id" type="button" class="nav-row"
             :class="{ selected: selected === chat.id }" :aria-current="selected === chat.id ? 'true' : undefined"
             @click="selected = chat.id"
           >
@@ -312,7 +467,7 @@ function onComposerKeydown(event) {
           <h2>在线用户 <span>{{ users.length }}</span></h2>
           <button
             v-for="peer in onlinePeers" :key="peer.id" class="nav-row online-user" type="button"
-            @click="selected = rememberPrivateChat(peer)"
+            @click="selected = rememberPrivateChat(peer); drawerOpen = false"
           >
             <span class="status-dot" aria-hidden="true"></span>
             <span class="nav-name">{{ peer.name }}</span>
@@ -323,14 +478,22 @@ function onComposerKeydown(event) {
 
       <div class="profile">
         <span class="avatar self" aria-hidden="true">{{ user.name[0].toUpperCase() }}</span>
-        <div class="profile-name" :title="user.name">{{ user.name }}</div>
+        <div class="profile-text">
+          <div class="profile-name" :title="user.name">{{ user.name }}</div>
+          <div v-if="overlay.ip" class="profile-meta" title="本机在覆盖网络中的地址">{{ overlay.ip }} · Rustack</div>
+        </div>
         <button type="button" class="logout-button" @click="logout">退出</button>
       </div>
     </aside>
 
     <AiRoom ref="aiRoom" v-show="selected === AI_CONVERSATION" :user-id="user.id" :providers="providers" :catalog-error="catalogError" />
 
-    <section v-show="selected !== AI_CONVERSATION" class="conversation" aria-labelledby="conversation-title">
+    <component
+      :is="feature.view" v-for="feature in viewFeatures" v-show="selected === featureKey(feature)"
+      :key="feature.id" class="feature-view"
+    />
+
+    <section v-show="selected !== AI_CONVERSATION && !showingFeature" class="conversation" aria-labelledby="conversation-title">
       <header class="conversation-header">
         <div class="conversation-heading">
           <span v-if="!activeChat.peer" class="channel-mark" aria-hidden="true">#</span>
@@ -338,11 +501,20 @@ function onComposerKeydown(event) {
         </div>
         <span v-if="activeChat.peer" class="connection-status">
           <span class="status-dot" :class="{ offline: !peerOnline }" aria-hidden="true"></span>
-          {{ peerOnline ? '在线' : '离线' }}
+          {{ isBotChat ? 'AI 角色 · 常驻' : peerOnline ? '在线' : '离线' }}
         </span>
-        <span v-else class="connection-status">
-          <span class="status-dot" aria-hidden="true"></span>{{ users.length }} 人在线
-        </span>
+        <template v-else>
+          <button type="button" class="consent-toggle" :class="{ granted: consentGranted }" :disabled="consentBusy"
+            :aria-pressed="consentGranted" :title="consentNames.length ? `已授权：${consentNames.join('、')}` : '暂无成员授权'"
+            @click="toggleConsent">
+            <span class="label-long">{{ consentGranted ? '已授权若叶睦读取我的发言' : '未授权若叶睦读取我的发言' }}</span>
+            <span class="label-short">{{ consentGranted ? '睦可读' : '睦不可读' }}</span>
+            <span class="consent-count">{{ consentNames.length }}/{{ users.length }}</span>
+          </button>
+          <span class="connection-status">
+            <span class="status-dot" aria-hidden="true"></span>{{ users.length }} 人在线
+          </span>
+        </template>
       </header>
 
       <div ref="messageList" class="message-list" role="log" aria-label="聊天消息">
@@ -350,16 +522,38 @@ function onComposerKeydown(event) {
           <div class="empty-chat-mark" aria-hidden="true">{{ activeChat.peer ? activeChat.name[0].toUpperCase() : '#' }}</div>
           <p>还没有消息</p>
         </div>
-        <article v-for="message in currentMessages" :key="message.messageId" class="message">
-          <span class="avatar" :class="{ self: message.sender.id === user.id }" aria-hidden="true">
-            {{ message.sender.name[0].toUpperCase() }}
+        <article v-for="message in currentMessages" :key="message.messageId" class="message"
+          :class="{ 'message-bot': message.sender.bot }">
+          <span class="avatar" :class="{ self: message.sender.id === user.id, bot: message.sender.bot }" aria-hidden="true">
+            {{ message.sender.bot ? MUTSUMI.icon : message.sender.name[0].toUpperCase() }}
           </span>
           <div class="message-content">
             <header class="message-meta">
               <span class="message-author">{{ message.sender.name }}</span>
+              <span v-if="message.sender.bot" class="bot-badge">AI</span>
               <time :datetime="message.sentAt">{{ timeFormat.format(new Date(message.sentAt)) }}</time>
             </header>
             <p>{{ message.text }}</p>
+            <component :is="feature.messageAction" v-for="feature in messageFeatures" :key="feature.id" :message="message" />
+            <details v-if="runFor(message)" class="tool-log">
+              <summary>
+                工具调用记录 · {{ runFor(message).steps.length }} 次
+                · {{ runFor(message).provider }} / {{ runFor(message).model }}
+                · 由 {{ runFor(message).requestedBy }} 触发
+              </summary>
+              <ol>
+                <li v-for="(step, index) in runFor(message).steps" :key="step.id + index" :class="'tool-' + step.status">
+                  <div class="tool-head">
+                    <code>{{ step.name }}</code>
+                    <span class="tool-status">{{ step.status === 'ok' ? '成功' : '失败' }}</span>
+                    <span v-if="step.origin === 'server'" class="tool-origin">服务端代发</span>
+                    <span class="tool-ms">{{ step.ms }} ms</span>
+                  </div>
+                  <div class="tool-io"><span>参数</span><pre>{{ formatArgs(step.arguments) }}</pre></div>
+                  <div class="tool-io"><span>结果</span><pre>{{ formatArgs(step.result) }}</pre></div>
+                </li>
+              </ol>
+            </details>
           </div>
         </article>
       </div>
@@ -382,23 +576,32 @@ function onComposerKeydown(event) {
       </Transition>
 
       <form class="composer" @submit.prevent="sendMessage">
+        <p v-if="activeRun" role="status" class="agent-typing">
+          <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          若叶睦正在回复（{{ activeRun.requestedBy }} 触发）
+          <template v-if="activeRun.steps.length"> · 已调用 {{ activeRun.steps.map((step) => step.name).join(' → ') }}</template>
+        </p>
+        <p v-if="agentErrors.has(selected)" role="alert" class="error-text">{{ agentErrors.get(selected) }}</p>
         <p v-if="sendErrors.has(selected)" role="alert" class="error-text">{{ sendErrors.get(selected) }}</p>
         <p v-if="assistantNotices.has(selected)" role="status" class="notice-text assistant-notice">{{ assistantNotices.get(selected) }}</p>
         <div class="composer-box">
           <textarea
             ref="composer" v-model="draft" rows="2" maxlength="2000" aria-label="消息内容"
-            :placeholder="activeChat.peer ? '发送私聊消息' : '发送到公共聊天室'"
+            :placeholder="isBotChat ? '和若叶睦说话' : activeChat.peer ? '发送私聊消息' : '发送到公共聊天室'"
             @keydown="onComposerKeydown"
           ></textarea>
           <div class="composer-actions">
             <div class="assistant-controls">
-              <button type="button" class="assistant-trigger" @click="insertMention">{{ assistant.mention }}</button>
-              <select v-if="providers.length" v-model="assistantProvider" aria-label="聊天助手模型"
+              <button v-if="!isBotChat" type="button" class="assistant-trigger" @click="insertMention()">{{ assistant.mention }}</button>
+              <button v-if="!activeChat.peer" type="button" class="assistant-trigger character-trigger"
+                @click="insertMention(characterMention)">{{ characterMention }}</button>
+              <select v-if="providers.length" v-model="assistantProvider" aria-label="助手与若叶睦使用的模型"
                 :title="assistantProvider === 'demo' ? '本地规则演示' : '发送 @ 时会把本会话的近期消息交给所选云端模型'">
                 <option v-for="provider in providers" :key="provider.id" :value="provider.id" :disabled="!provider.available">
                   {{ provider.name }}{{ provider.available ? '' : ' · 未配置' }}
                 </option>
               </select>
+              <component :is="feature.composerAction" v-for="feature in actionFeatures" :key="feature.id" :conversation="activeChat" />
             </div>
             <button type="submit" class="primary-button" :disabled="!draft.trim() || sending">发送</button>
           </div>

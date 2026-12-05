@@ -5,6 +5,10 @@ edition = "2021"
 description = "A minimal user-space TCP/IP stack in Rust (course design)"
 license = "MIT"
 
+[lib]
+# rlib 供原生网关与测试使用；cdylib 用于编译 wasm32 版本（浏览器与 Node 中的节点）。
+crate-type = ["rlib", "cdylib"]
+
 [dependencies]
 thiserror = "2"
 
@@ -13,3 +17,7 @@ wintun-bindings = "=0.7.40"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true

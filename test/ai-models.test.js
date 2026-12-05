@@ -35,3 +35,35 @@ test('三家模型使用各自的接口、密钥和模型 ID，目录隐藏密�
   assert.deepEqual(noKeys.catalog.filter(({ available }) => available).map(({ id }) => id), ['demo'])
   await assert.rejects(noKeys.complete('glm', { system: '', input }), { code: 'MODEL_UNAVAILABLE' })
 })
+
+test('OpenAI 兼容模型：工具调用请求带 tools，解析 tool_calls，地址和密钥缺一不可用', async () => {
+  const requests = []
+  const models = createModels({
+    env: {
+      OPENAI_COMPAT_API_KEY: 'test-oa',
+      OPENAI_COMPAT_BASE_URL: 'https://llm.example.com/v1/',
+      OPENAI_COMPAT_MODEL: 'kimi-test',
+      OPENAI_COMPAT_NAME: '百炼',
+    },
+    async fetcher(url, options) {
+      requests.push({ url, body: JSON.parse(options.body) })
+      return Response.json({ choices: [{ message: {
+        content: null,
+        tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'read_chat_history', arguments: '{"limit":3}' } }],
+      } }] })
+    },
+  })
+  assert.equal(models.defaultAssistant, 'openai')
+  assert.equal(models.catalog.find(({ id }) => id === 'openai').name, '百炼')
+  const tools = [{ type: 'function', function: { name: 'read_chat_history', parameters: { type: 'object', properties: {} } } }]
+  const reply = await models.chat('openai', { messages: [{ role: 'user', content: '总结' }], tools, maxTokens: 200 })
+  assert.deepEqual(reply, { content: '', toolCalls: [{ id: 'call_1', name: 'read_chat_history', arguments: '{"limit":3}' }] })
+  assert.equal(requests[0].url, 'https://llm.example.com/v1/chat/completions')
+  assert.equal(requests[0].body.model, 'kimi-test')
+  assert.equal(requests[0].body.tool_choice, 'auto')
+  assert.equal(requests[0].body.thinking, undefined)
+  assert.deepEqual(requests[0].body.tools, tools)
+
+  const missingBase = createModels({ env: { OPENAI_COMPAT_API_KEY: 'k' } })
+  assert.equal(missingBase.catalog.find(({ id }) => id === 'openai').available, false)
+})

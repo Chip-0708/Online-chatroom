@@ -1,20 +1,22 @@
-import { Buffer } from 'node:buffer'
+// 应用层帧：4 字节大端长度 + UTF-8 JSON。只用 Uint8Array，浏览器与 Node 通用。
 
 export const MAX_FRAME_BYTES = 64 * 1024
 const HEADER_BYTES = 4
+const encoder = new TextEncoder()
 
 export function encodeFrame(message) {
-  const body = Buffer.from(JSON.stringify(message), 'utf8')
+  const body = encoder.encode(JSON.stringify(message))
   if (body.length === 0 || body.length > MAX_FRAME_BYTES) {
     throw new RangeError('消息长度超出协议范围')
   }
-  const header = Buffer.alloc(HEADER_BYTES)
-  header.writeUInt32BE(body.length)
-  return Buffer.concat([header, body])
+  const frame = new Uint8Array(HEADER_BYTES + body.length)
+  new DataView(frame.buffer).setUint32(0, body.length)
+  frame.set(body, HEADER_BYTES)
+  return frame
 }
 
 export function createFrameDecoder() {
-  const header = Buffer.alloc(HEADER_BYTES)
+  const header = new Uint8Array(HEADER_BYTES)
   const utf8 = new TextDecoder('utf-8', { fatal: true })
   let headerBytes = 0
   let body = null
@@ -26,19 +28,21 @@ export function createFrameDecoder() {
 
       while (offset < chunk.length) {
         if (body === null) {
-          const count = chunk.copy(header, headerBytes, offset, offset + HEADER_BYTES - headerBytes)
+          const count = Math.min(HEADER_BYTES - headerBytes, chunk.length - offset)
+          header.set(chunk.subarray(offset, offset + count), headerBytes)
           offset += count
           headerBytes += count
           if (headerBytes < HEADER_BYTES) break
 
-          const length = header.readUInt32BE()
+          const length = new DataView(header.buffer).getUint32(0)
           if (length === 0 || length > MAX_FRAME_BYTES) {
             throw new RangeError('消息长度超出协议范围')
           }
-          body = Buffer.alloc(length)
+          body = new Uint8Array(length)
         }
 
-        const count = chunk.copy(body, bodyBytes, offset, offset + body.length - bodyBytes)
+        const count = Math.min(body.length - bodyBytes, chunk.length - offset)
+        body.set(chunk.subarray(offset, offset + count), bodyBytes)
         offset += count
         bodyBytes += count
         if (bodyBytes < body.length) break

@@ -6,7 +6,7 @@ test('解码器按字节处理拆开的长度头和 UTF-8 消息', () => {
   const message = { text: '今天见 👋' }
   const frame = encodeFrame(message)
   const decoder = createFrameDecoder()
-  assert.equal(frame.readUInt32BE(), Buffer.byteLength(JSON.stringify(message), 'utf8'))
+  assert.equal(Buffer.from(frame).readUInt32BE(), Buffer.byteLength(JSON.stringify(message), 'utf8'))
   const decoded = []
   for (const byte of frame) {
     decoded.push(...decoder.push(Buffer.from([byte])))

@@ -8,6 +8,23 @@ export const SOCIAL_ASSISTANTS = {
   public: { name: '群聊助手', mention: '@群聊助手', icon: '✦' },
 }
 
+// 常驻 AI 角色。id 带 ai: 前缀，不会与账号 UUID 冲突；客户端从这里得到角色列表，
+// 服务端的 presence 列表只包含真人，在线人数和断线测试的语义不变。
+export const AI_CHARACTER_PREFIX = 'ai:'
+export const MUTSUMI = {
+  id: 'ai:mutsumi',
+  name: '若叶睦',
+  mention: '@若叶睦',
+  bot: true,
+  icon: '睦',
+  tagline: '……嗯。Ave Mujica 的吉他手。',
+}
+export const AI_CHARACTERS = [MUTSUMI]
+
+export function isAiCharacterId(id) {
+  return typeof id === 'string' && id.startsWith(AI_CHARACTER_PREFIX)
+}
+
 export const PROFILE_FIELDS = [
   { key: 'name', label: '昵称', limit: 24, required: true },
   { key: 'role', label: '角色', limit: 48, required: true },

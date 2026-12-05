@@ -1,32 +1,53 @@
 //! TCP 连接管理与可靠传输（纯状态机）。
 //!
 //! 输入收到的 TCP 段，输出要发送的完整 IPv4 包；设备、线程和阻塞等待由
-//! `transport::stack` 负责。数据重传是 go-back-N（固定 1 秒 RTO，最多 8 次），
-//! SYN / SYN-ACK / FIN 超时按 1s、2s、4s、8s 退避，最多 4 次。
-//! 所有时间点都由调用方传入，状态机本身不读取时钟。
+//! `transport::stack` 负责。所有时间点都由调用方传入，状态机本身不读取时钟。
+//!
+//! ```text
+//! MSS    send_mss = min(MTU_local − 40, MSS_peer)，MSS_peer 取自 SYN 选项，缺省 536   RFC 9293 §3.7.1
+//! ACK    按序数据累计 2 段立即确认，否则延迟 ACK_DELAY；有数据发出时捎带确认        RFC 1122 §4.2.3.2
+//! RTO    R′ 为不含重传的样本（Karn）；α = 1/8，β = 1/4，G 为时钟粒度               RFC 6298
+//!        RTTVAR ← (1−β)·RTTVAR + β·|SRTT − R′|，SRTT ← (1−α)·SRTT + α·R′
+//!        RTO = clamp(SRTT + max(G, 4·RTTVAR), 1 s, 60 s)，超时后 RTO ← 2·RTO
+//! 放弃   未确认数据 R2 = 20 s 无进展即关闭连接                                       RFC 9293 §3.8.3
+//! ```
+//!
+//! 数据重传是 go-back-N；SYN / SYN-ACK / FIN 超时按 1s、2s、4s、8s 退避，最多 4 次。
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use thiserror::Error;
 
 use crate::network::ipv4::{IpProtocol, Ipv4Error, Ipv4PacketBuilder};
+use crate::time::Instant;
 use crate::transport::tcp::{TcpError, TcpFlags, TcpSegment, TcpSegmentBuilder};
 
 /// 单个 TCP 段承载的最大应用数据量（远小于 MTU，便于演示分段）。
 pub const TCP_MSS: usize = 1024;
-/// 基础重传超时（固定值；未实现自适应 RTO 和指数退避）。
+/// IPv4 与 TCP 基本首部长度之和；MSS = MTU − 40。
+pub const TCP_IP_HEADERS: usize = 40;
+/// 对端 SYN 未携带 MSS 选项时使用的默认值（RFC 9293 §3.7.1）。
+pub const DEFAULT_PEER_MSS: usize = 536;
+/// 本端 MSS 上限：IPv4 总长度最大 65535。
+pub const MAX_MSS: usize = 65535 - TCP_IP_HEADERS;
+/// 初始重传超时，也是控制报文退避的基数（RFC 6298 §2.1）。
 pub const RETRANSMIT_TIMEOUT: Duration = Duration::from_secs(1);
+/// RTO 下限与上限（RFC 6298 §2.4、§2.5）。
+pub const RTO_MIN: Duration = Duration::from_secs(1);
+pub const RTO_MAX: Duration = Duration::from_secs(60);
+/// 时钟粒度 G：宿主每 100 ms 驱动一次超时检查。
+pub const CLOCK_GRANULARITY: Duration = Duration::from_millis(100);
+/// 未确认数据持续 R2 没有确认进展即判定对端不可达（RFC 9293 §3.8.3）。
+pub const DATA_GIVE_UP: Duration = Duration::from_secs(20);
+/// 延迟确认时长（RFC 1122 §4.2.3.2 要求小于 0.5 s）。
+pub const ACK_DELAY: Duration = Duration::from_millis(40);
 /// 控制报文（SYN / SYN-ACK / FIN）的最大重传次数。
 ///
 /// 退避序列为 1s、2s、4s、8s：约 15 秒后仍未收到确认就放弃。
 pub const MAX_CONTROL_RETRANSMISSIONS: u32 = 4;
-/// 已建立连接上未确认数据的最大重传次数。
-///
-/// 达到上限后连接置为 CLOSED，避免对端消失时无限重传。
-pub const MAX_DATA_RETRANSMISSIONS: u32 = 8;
 /// CLOSED 表项在连接表里保留的时间（替代 TIME_WAIT），到期后回收并释放端口。
 pub const CLOSED_TIMEOUT: Duration = Duration::from_secs(10);
 /// 发送缓冲上限（安全阀，不做窗口通告）。
@@ -121,13 +142,27 @@ pub struct ConnectionState {
     pub recv_next: u32,
     /// 已收到、等待应用读取的数据（按序）。
     pub recv_buffer: Vec<u8>,
-    /// 最近一次发送数据或收到 ACK 的时间，用于数据重传计时。
+    /// 最近一次确认进展（或发送缓冲由空变为非空）的时间，用于 R2 判定。
     pub last_ack_at: Instant,
+    /// 最近一次发出（或重传）数据的时间；重传定时器从这里起算。
+    pub retransmit_at: Instant,
+    /// 本连接的发送 MSS：min(本端 MSS, 对端 SYN 中的 MSS 选项)。
+    pub send_mss: usize,
+    /// RFC 6298 的平滑 RTT 与 RTT 偏差；尚无样本时 `srtt` 为 None。
+    pub srtt: Option<Duration>,
+    pub rttvar: Duration,
+    /// 当前重传超时。
+    pub rto: Duration,
+    /// 正在计时的段：(段末序号, 发出时间)。重传后丢弃（Karn 算法）。
+    pub rtt_probe: Option<(u32, Instant)>,
+    /// 已收到、尚未确认的按序数据段数，以及其中第一段到达的时间。
+    pub ack_pending: u32,
+    pub ack_since: Instant,
     /// 最近一次发送控制报文（SYN / SYN-ACK / FIN）的时间。
     pub control_sent_at: Instant,
     /// 当前控制报文已经重传的次数，用于计算指数退避。
     pub control_retransmissions: u32,
-    /// 未确认数据已经重传的次数；收到推进 `send_una` 的 ACK 时清零。
+    /// 未确认数据已经连续重传的次数；收到推进 `send_una` 的 ACK 时清零。
     pub data_retransmissions: u32,
     /// 最近一次收到对端报文的时间，用于 keepalive 空闲判断。
     pub last_activity_at: Instant,
@@ -186,20 +221,63 @@ pub struct TcpCore {
     listeners: HashMap<u16, ()>,
     accept_queues: HashMap<u16, VecDeque<TcpFourTuple>>,
     next_isn: u32,
+    /// 本端 MSS，在 SYN / SYN-ACK 中通告。
+    local_mss: usize,
+    tuning: TcpTuning,
+}
+
+/// 可单独关闭的优化，用于消融实验；默认全部开启。关闭后的行为与优化前一致：
+/// 每个按序数据段立即确认；RTO 固定为 1 s，不随 RTT 调整，也不退避。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TcpTuning {
+    pub delayed_ack: bool,
+    pub adaptive_rto: bool,
+}
+
+impl Default for TcpTuning {
+    fn default() -> Self {
+        Self { delayed_ack: true, adaptive_rto: true }
+    }
 }
 
 impl TcpCore {
     pub fn new(local_ip: Ipv4Addr) -> Self {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos() ^ d.as_secs() as u32)
-            .unwrap_or(0x1234_5678);
+        let seed = crate::time::isn_seed();
         Self {
             local_ip,
             connections: HashMap::new(),
             listeners: HashMap::new(),
             accept_queues: HashMap::new(),
             next_isn: seed,
+            local_mss: TCP_MSS,
+            tuning: TcpTuning::default(),
+        }
+    }
+
+    pub fn with_tuning(mut self, tuning: TcpTuning) -> Self {
+        self.tuning = tuning;
+        self
+    }
+
+    /// 按链路 MTU 设置本端 MSS：MSS = MTU − 40。原生 TUN 链路沿用 `TCP_MSS`；
+    /// 覆盖网络的一条链路消息承载一个完整 IPv4 包，MTU 可取 65535。
+    pub fn with_mtu(mut self, mtu: usize) -> Self {
+        self.local_mss = mtu.saturating_sub(TCP_IP_HEADERS).clamp(DEFAULT_PEER_MSS, MAX_MSS);
+        self
+    }
+
+    pub fn local_mss(&self) -> usize {
+        self.local_mss
+    }
+
+    /// 立即关闭连接（收到网关的 ICMP 目的不可达时使用）。返回连接此前是否处于活动状态。
+    pub fn abort(&mut self, tuple: &TcpFourTuple, now: Instant) -> bool {
+        match self.connections.get_mut(tuple) {
+            Some(conn) if conn.state != TcpState::Closed => {
+                enter_closed(conn, now);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -294,35 +372,11 @@ impl TcpCore {
         let isn = self.next_isn();
         self.connections.insert(
             *tuple,
-            ConnectionState {
-                tuple: *tuple,
-                state: TcpState::SynSent,
-                send_una: isn.wrapping_add(1),
-                send_next: isn.wrapping_add(1),
-                send_buffer: Vec::new(),
-                recv_next: 0,
-                recv_buffer: Vec::new(),
-                last_ack_at: now,
-                control_sent_at: now,
-                control_retransmissions: 0,
-                data_retransmissions: 0,
-                last_activity_at: now,
-                keepalive_probes: 0,
-                keepalive_sent_at: now,
-                closed_at: None,
-                queued_for_accept: false,
-            },
+            ConnectionState::new(*tuple, TcpState::SynSent, isn, 0, now),
         );
 
         let mut out = Vec::new();
-        push_packet(
-            &mut out,
-            self.local_ip,
-            tuple,
-            TcpFlags::empty().with(TcpFlags::SYN),
-            isn,
-            0,
-        );
+        push_syn_packet(&mut out, self.local_ip, tuple, false, isn, 0, self.local_mss);
         Ok(out)
     }
 
@@ -373,10 +427,11 @@ impl TcpCore {
         let mut out = Vec::new();
         let mut offset = conn.send_next.wrapping_sub(conn.send_una) as usize;
         while offset < conn.send_buffer.len() {
-            let end = (offset + TCP_MSS).min(conn.send_buffer.len());
+            let end = (offset + conn.send_mss).min(conn.send_buffer.len());
             let chunk = conn.send_buffer[offset..end].to_vec();
             let seq = conn.send_next;
-            let ack = conn.recv_next;
+            // 数据段携带最新确认号，待发的延迟 ACK 随之取消。
+            let ack = conn.take_ack();
             push_data_packet(&mut out, local_ip, tuple, seq, ack, &chunk);
             conn.send_next = conn.send_next.wrapping_add(chunk.len() as u32);
             offset = end;
@@ -384,6 +439,10 @@ impl TcpCore {
 
         if was_empty {
             conn.last_ack_at = now;
+            conn.retransmit_at = now;
+        }
+        if conn.rtt_probe.is_none() {
+            conn.rtt_probe = Some((conn.send_next, now));
         }
         Ok(out)
     }
@@ -406,11 +465,14 @@ impl TcpCore {
     /// 带显式时间点的超时检查。
     ///
     /// 两类超时：
-    /// - ESTABLISHED 下重发未确认数据（go-back-N，固定 1 秒 RTO）；
+    /// - ESTABLISHED 下发出到期的延迟 ACK；重发未确认数据（go-back-N，RFC 6298 RTO，
+    ///   R2 内无确认进展则放弃）；
     /// - 握手中和关闭中重发控制报文 SYN / SYN-ACK / FIN（指数退避，最多
     ///   `MAX_CONTROL_RETRANSMISSIONS` 次；超过后放弃，连接置为 CLOSED）。
     pub fn handle_timeouts_at(&mut self, now: Instant) -> Vec<Vec<u8>> {
         let local_ip = self.local_ip;
+        let local_mss = self.local_mss;
+        let tuning = self.tuning;
         let mut out = Vec::new();
 
         for conn in self.connections.values_mut() {
@@ -419,27 +481,37 @@ impl TcpCore {
 
             match state {
                 TcpState::Established => {
+                    if conn.ack_pending > 0
+                        && now.saturating_duration_since(conn.ack_since) >= ACK_DELAY
+                    {
+                        let ack = conn.take_ack();
+                        push_packet(&mut out, local_ip, &tuple, TcpFlags::empty().with(TcpFlags::ACK), conn.send_next, ack);
+                    }
                     if conn.send_una != conn.send_next {
-                        if now.saturating_duration_since(conn.last_ack_at) < RETRANSMIT_TIMEOUT {
+                        if now.saturating_duration_since(conn.last_ack_at) >= DATA_GIVE_UP {
+                            // R2 内没有任何确认进展：对端不可达，放弃连接并等待回收。
+                            enter_closed(conn, now);
                             continue;
                         }
-                        if conn.data_retransmissions >= MAX_DATA_RETRANSMISSIONS {
-                            // 对端消失：数据已经重传足够多次，放弃连接并等待回收。
-                            enter_closed(conn, now);
+                        if now.saturating_duration_since(conn.retransmit_at) < conn.rto {
                             continue;
                         }
 
                         let mut offset = 0;
                         while offset < conn.send_buffer.len() {
-                            let end = (offset + TCP_MSS).min(conn.send_buffer.len());
+                            let end = (offset + conn.send_mss).min(conn.send_buffer.len());
                             let chunk = conn.send_buffer[offset..end].to_vec();
                             let seq = conn.send_una.wrapping_add(offset as u32);
-                            let ack = conn.recv_next;
+                            let ack = conn.take_ack();
                             push_data_packet(&mut out, local_ip, &tuple, seq, ack, &chunk);
                             offset = end;
                         }
                         conn.data_retransmissions += 1;
-                        conn.last_ack_at = now;
+                        conn.retransmit_at = now;
+                        if tuning.adaptive_rto {
+                            conn.rto = (conn.rto * 2).min(RTO_MAX);
+                        }
+                        conn.rtt_probe = None;
                         continue;
                     }
 
@@ -477,15 +549,9 @@ impl TcpCore {
 
                     // SYN 和 SYN-ACK 的序号都是已被占用、但尚未确认的那一个。
                     let seq = conn.send_una.wrapping_sub(1);
-                    let (flags, ack) = if state == TcpState::SynSent {
-                        (TcpFlags::empty().with(TcpFlags::SYN), 0)
-                    } else {
-                        (
-                            TcpFlags::empty().with(TcpFlags::SYN).with(TcpFlags::ACK),
-                            conn.recv_next,
-                        )
-                    };
-                    push_packet(&mut out, local_ip, &tuple, flags, seq, ack);
+                    let syn_ack = state == TcpState::SynReceived;
+                    let ack = if syn_ack { conn.recv_next } else { 0 };
+                    push_syn_packet(&mut out, local_ip, &tuple, syn_ack, seq, ack, local_mss);
                     conn.control_retransmissions += 1;
                     conn.control_sent_at = now;
                 }
@@ -536,7 +602,7 @@ impl TcpCore {
             match conn.state {
                 TcpState::Established => {
                     let seq = conn.send_next;
-                    let ack = conn.recv_next;
+                    let ack = conn.take_ack();
                     conn.send_next = conn.send_next.wrapping_add(1);
                     conn.state = TcpState::FinWait1;
                     conn.control_sent_at = now;
@@ -638,35 +704,13 @@ impl TcpCore {
         let recv_next = segment.header.sequence_number.wrapping_add(1);
         self.connections.insert(
             *key,
-            ConnectionState {
-                tuple: *key,
-                state: TcpState::SynReceived,
-                send_una: isn.wrapping_add(1),
-                send_next: isn.wrapping_add(1),
-                send_buffer: Vec::new(),
-                recv_next,
-                recv_buffer: Vec::new(),
-                last_ack_at: now,
-                control_sent_at: now,
-                control_retransmissions: 0,
-                data_retransmissions: 0,
-                last_activity_at: now,
-                keepalive_probes: 0,
-                keepalive_sent_at: now,
-                closed_at: None,
-                queued_for_accept: false,
-            },
+            ConnectionState::new(*key, TcpState::SynReceived, isn, recv_next, now),
         );
+        let conn = self.connections.get_mut(key).expect("just inserted");
+        conn.send_mss = negotiated_mss(self.local_mss, &segment.header.options);
 
         let mut out = Vec::new();
-        push_packet(
-            &mut out,
-            self.local_ip,
-            key,
-            TcpFlags::empty().with(TcpFlags::SYN).with(TcpFlags::ACK),
-            isn,
-            recv_next,
-        );
+        push_syn_packet(&mut out, self.local_ip, key, true, isn, recv_next, self.local_mss);
         out
     }
 
@@ -679,6 +723,8 @@ impl TcpCore {
         out: &mut Vec<Vec<u8>>,
     ) {
         let local_ip = self.local_ip;
+        let local_mss = self.local_mss;
+        let tuning = self.tuning;
         let payload_len = segment.payload.len() as u32;
         let seg_seq = segment.header.sequence_number;
         let seg_ack = segment.header.acknowledgment_number;
@@ -695,7 +741,7 @@ impl TcpCore {
 
         // 只有 ACK Flag 置位时，确认号才可能推进发送缓冲。
         if is_ack {
-            handle_ack(conn, seg_ack, now);
+            handle_ack(conn, seg_ack, now, tuning.adaptive_rto);
         }
 
         match state {
@@ -703,6 +749,7 @@ impl TcpCore {
                 if is_rst {
                     enter_closed(conn, now);
                 } else if flags.syn() && is_ack && seg_ack == conn.send_next {
+                    conn.send_mss = negotiated_mss(local_mss, &segment.header.options);
                     conn.recv_next = seg_seq.wrapping_add(1);
                     let seq = conn.send_next;
                     let ack = conn.recv_next;
@@ -799,14 +846,23 @@ impl TcpCore {
                 } else if payload_len > 0 {
                     // 只接受正好等于 recv_next 的数据；重复/乱序数据丢弃。
                     // 接收缓冲满时同样丢弃，ACK 保持当前 recv_next，等待读端腾出空间。
-                    if seg_seq == conn.recv_next
-                        && conn.recv_buffer.len() + payload_len as usize <= MAX_RECV_BUFFER
-                    {
+                    let in_order = seg_seq == conn.recv_next
+                        && conn.recv_buffer.len() + payload_len as usize <= MAX_RECV_BUFFER;
+                    if in_order {
                         conn.recv_buffer.extend_from_slice(segment.payload);
                         conn.recv_next = conn.recv_next.wrapping_add(payload_len);
+                        if conn.ack_pending == 0 {
+                            conn.ack_since = now;
+                        }
+                        conn.ack_pending += 1;
+                        // 第 1 段延迟确认，等待捎带；累计 2 段立即确认。
+                        if tuning.delayed_ack && conn.ack_pending < 2 {
+                            return;
+                        }
                     }
+                    // 第 2 段，或乱序 / 重复 / 缓冲已满：立即确认（重复 ACK）。
                     let seq = conn.send_next;
-                    let ack = conn.recv_next;
+                    let ack = conn.take_ack();
                     push_packet(
                         out,
                         local_ip,
@@ -936,17 +992,133 @@ fn enter_closed(conn: &mut ConnectionState, now: Instant) {
 }
 
 /// 处理一个 ACK：如果它在 (send_una, send_next] 范围内，释放已确认数据。
-fn handle_ack(conn: &mut ConnectionState, seg_ack: u32, now: Instant) {
+fn handle_ack(conn: &mut ConnectionState, seg_ack: u32, now: Instant, adaptive_rto: bool) {
     let outstanding = conn.send_next.wrapping_sub(conn.send_una);
     let advanced = seg_ack.wrapping_sub(conn.send_una);
 
     if advanced > 0 && advanced <= outstanding {
         let advance = advanced as usize;
         if advance <= conn.send_buffer.len() {
+            if let Some((end, sent_at)) = conn.rtt_probe {
+                if seg_ack.wrapping_sub(end) as i32 >= 0 {
+                    // Karn：计时段发出后发生过重传，样本有歧义，丢弃。
+                    if adaptive_rto && conn.data_retransmissions == 0 {
+                        conn.sample_rtt(now.saturating_duration_since(sent_at));
+                    }
+                    conn.rtt_probe = None;
+                }
+            }
             conn.send_buffer.drain(..advance);
             conn.send_una = seg_ack;
             conn.last_ack_at = now;
+            conn.retransmit_at = now;
             conn.data_retransmissions = 0;
+        }
+    }
+}
+
+impl ConnectionState {
+    fn new(tuple: TcpFourTuple, state: TcpState, isn: u32, recv_next: u32, now: Instant) -> Self {
+        Self {
+            tuple,
+            state,
+            send_una: isn.wrapping_add(1),
+            send_next: isn.wrapping_add(1),
+            send_buffer: Vec::new(),
+            recv_next,
+            recv_buffer: Vec::new(),
+            last_ack_at: now,
+            retransmit_at: now,
+            send_mss: DEFAULT_PEER_MSS,
+            srtt: None,
+            rttvar: Duration::ZERO,
+            rto: RETRANSMIT_TIMEOUT,
+            rtt_probe: None,
+            ack_pending: 0,
+            ack_since: now,
+            control_sent_at: now,
+            control_retransmissions: 0,
+            data_retransmissions: 0,
+            last_activity_at: now,
+            keepalive_probes: 0,
+            keepalive_sent_at: now,
+            closed_at: None,
+            queued_for_accept: false,
+        }
+    }
+
+    /// 取当前确认号并清除待发的延迟 ACK：调用方发出的段会携带这个确认号。
+    fn take_ack(&mut self) -> u32 {
+        self.ack_pending = 0;
+        self.recv_next
+    }
+
+    /// RFC 6298 §2：用一个 RTT 样本更新 SRTT、RTTVAR 与 RTO。
+    fn sample_rtt(&mut self, sample: Duration) {
+        match self.srtt {
+            None => {
+                self.srtt = Some(sample);
+                self.rttvar = sample / 2;
+            }
+            Some(srtt) => {
+                let delta = if srtt > sample { srtt - sample } else { sample - srtt };
+                self.rttvar = (self.rttvar * 3 + delta) / 4;
+                self.srtt = Some((srtt * 7 + sample) / 8);
+            }
+        }
+        let srtt = self.srtt.unwrap_or(sample);
+        self.rto = (srtt + (self.rttvar * 4).max(CLOCK_GRANULARITY)).clamp(RTO_MIN, RTO_MAX);
+    }
+}
+
+/// 从 SYN 的选项中读取 MSS（kind 2，长度 4），与本端 MSS 取小。
+fn negotiated_mss(local_mss: usize, options: &[u8]) -> usize {
+    let mut i = 0;
+    let mut peer = DEFAULT_PEER_MSS;
+    while i < options.len() {
+        match options[i] {
+            0 => break,
+            1 => i += 1,
+            kind => {
+                let Some(&len) = options.get(i + 1) else { break };
+                let len = len as usize;
+                if len < 2 || i + len > options.len() {
+                    break;
+                }
+                if kind == 2 && len == 4 {
+                    peer = u16::from_be_bytes([options[i + 2], options[i + 3]]) as usize;
+                }
+                i += len;
+            }
+        }
+    }
+    local_mss.min(peer.max(1))
+}
+
+/// SYN 或 SYN-ACK，携带 MSS 选项（kind 2，长度 4）。
+fn push_syn_packet(
+    out: &mut Vec<Vec<u8>>,
+    local_ip: Ipv4Addr,
+    tuple: &TcpFourTuple,
+    syn_ack: bool,
+    seq: u32,
+    ack: u32,
+    mss: usize,
+) {
+    let mut flags = TcpFlags::empty().with(TcpFlags::SYN);
+    if syn_ack {
+        flags = flags.with(TcpFlags::ACK);
+    }
+    let mss = (mss.min(u16::MAX as usize) as u16).to_be_bytes();
+    let tcp = TcpSegmentBuilder::new(local_ip, tuple.remote_ip, tuple.local_port, tuple.remote_port)
+        .with_sequence_number(seq)
+        .with_acknowledgment_number(ack)
+        .with_flags(flags)
+        .with_options(vec![2, 4, mss[0], mss[1]])
+        .build(&[]);
+    if let Ok(tcp) = tcp {
+        if let Ok(packet) = Ipv4PacketBuilder::new(local_ip, tuple.remote_ip, IpProtocol::Tcp).build(&tcp) {
+            out.push(packet);
         }
     }
 }
