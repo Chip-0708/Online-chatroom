@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue'
 import { PUBLIC_CONVERSATION, privateConversationId } from '../shared/messages.js'
-import { AI_CHARACTERS, AI_CONVERSATION, ASSISTANT_BUBBLE_MS, MUTSUMI, SOCIAL_ASSISTANTS } from '../shared/ai.js'
+import { AI_CHARACTERS, AI_CONVERSATION, MUTSUMI, SOCIAL_ASSISTANTS, findAiCharacter } from '../shared/ai.js'
 import AiRoom from './AiRoom.vue'
 import { FEATURES } from './features/index.js'
 
@@ -18,10 +18,6 @@ const aiRoom = ref(null)
 const providers = ref([])
 const catalogError = ref('')
 const assistantProvider = ref('demo')
-const assistantBubbles = reactive(new Map())
-const assistantNotices = reactive(new Map())
-const bubbleTimers = new Map()
-const noticeTimers = new Map()
 const name = ref('')
 const password = ref('')
 const registering = ref(false)
@@ -64,7 +60,6 @@ const activeRun = computed(() => {
 const characterMention = MUTSUMI.mention
 const currentMessages = computed(() => messages.get(selected.value) ?? [])
 const assistant = computed(() => SOCIAL_ASSISTANTS[activeChat.value.peer ? 'private' : 'public'])
-const visibleBubble = computed(() => assistantBubbles.get(selected.value))
 const draft = computed({
   get: () => drafts.get(selected.value) ?? '',
   set: (value) => drafts.set(selected.value, value),
@@ -110,12 +105,6 @@ function resetSession() {
   messages.clear()
   drafts.clear()
   sendErrors.clear()
-  for (const timers of [bubbleTimers, noticeTimers]) {
-    for (const timer of timers.values()) clearTimeout(timer)
-    timers.clear()
-  }
-  assistantBubbles.clear()
-  assistantNotices.clear()
   agentRuns.clear()
   agentErrors.clear()
   for (const timer of agentErrorTimers.values()) clearTimeout(timer)
@@ -135,41 +124,19 @@ function rememberPrivateChat(peer, id = privateConversationId(user.value.id, pee
   return id
 }
 
-function dismissBubble(id) {
-  clearTimeout(bubbleTimers.get(id))
-  bubbleTimers.delete(id)
-  assistantBubbles.delete(id)
-}
-
-function handleAssistant(event) {
-  const { conversationId: id, status } = event
-  if (event.privateNotice) {
-    clearTimeout(noticeTimers.get(id))
-    assistantNotices.set(id, event.text)
-    noticeTimers.set(id, setTimeout(() => {
-      assistantNotices.delete(id)
-      noticeTimers.delete(id)
-    }, 5000))
-    return
-  }
-  if (status === 'dismissed') {
-    if (assistantBubbles.get(id)?.id === event.id) dismissBubble(id)
-    return
-  }
-  if (status !== 'running' && assistantBubbles.get(id)?.id !== event.id) return
-  clearTimeout(bubbleTimers.get(id))
-  assistantBubbles.set(id, event)
-  bubbleTimers.set(id, setTimeout(() => dismissBubble(id), status === 'running' ? 45_000 : ASSISTANT_BUBBLE_MS))
-}
-
 function handleAgentRun(event) {
   agentRuns.set(event.runId, event)
   if (agentRuns.size > 60) agentRuns.delete(agentRuns.keys().next().value)
-  if (event.conversationId.startsWith('dm:')) rememberPrivateChat(MUTSUMI, event.conversationId)
+  if (event.conversationId.startsWith('dm:')) {
+    const persona = findAiCharacter(event.characterId)
+    if (persona && event.conversationId.includes(persona.id)) {
+      rememberPrivateChat(persona, event.conversationId)
+    }
+  }
   if (event.status === 'error') {
     const id = event.conversationId
     clearTimeout(agentErrorTimers.get(id))
-    agentErrors.set(id, `若叶睦没有回复：${event.error}`)
+    agentErrors.set(id, `${event.characterName || 'AI'} 没有回复：${event.error}`)
     agentErrorTimers.set(id, setTimeout(() => {
       agentErrors.delete(id)
       agentErrorTimers.delete(id)
@@ -218,8 +185,6 @@ function handleEvent(event) {
     else messages.set(message.conversationId, [message])
   } else if (event.type === 'ai:round') {
     aiRoom.value?.receive(event)
-  } else if (event.type === 'ai:assistant' && user.value) {
-    handleAssistant(event)
   } else if (event.type === 'ai:agent') {
     handleAgentRun(event)
   } else if (event.type === 'ai:consent') {
@@ -239,9 +204,6 @@ onMounted(() => {
 })
 onUnmounted(() => {
   unsubscribe?.()
-  for (const timers of [bubbleTimers, noticeTimers]) {
-    for (const timer of timers.values()) clearTimeout(timer)
-  }
 })
 
 watch(selected, () => { drawerOpen.value = false })
@@ -615,32 +577,14 @@ function onComposerKeydown(event) {
         </article>
       </div>
 
-      <Transition name="assistant-pop">
-        <section v-if="visibleBubble" :key="visibleBubble.id" class="assistant-bubble"
-          :class="'assistant-' + visibleBubble.kind" aria-live="polite">
-          <span class="assistant-icon" aria-hidden="true">{{ assistant.icon }}</span>
-          <div class="assistant-content">
-            <div class="assistant-heading">
-              <strong>{{ assistant.name }}</strong>
-              <span>{{ visibleBubble.model }}</span>
-            </div>
-            <p v-if="visibleBubble.status === 'running'">正在回复…</p>
-            <p v-else>{{ visibleBubble.text }}</p>
-          </div>
-          <button class="ai-text-button assistant-close" type="button" aria-label="关闭助手气泡"
-            @click="dismissBubble(selected)">×</button>
-        </section>
-      </Transition>
-
       <form class="composer" @submit.prevent="sendMessage">
         <p v-if="activeRun" role="status" class="agent-typing">
           <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-          若叶睦正在回复（{{ activeRun.requestedBy }} 触发）
+          {{ activeRun.characterName || 'AI' }}正在回复（{{ activeRun.requestedBy }} 触发）
           <template v-if="activeRun.steps.length"> · 已调用 {{ activeRun.steps.map((step) => step.name).join(' → ') }}</template>
         </p>
         <p v-if="agentErrors.has(selected)" role="alert" class="error-text">{{ agentErrors.get(selected) }}</p>
         <p v-if="sendErrors.has(selected)" role="alert" class="error-text">{{ sendErrors.get(selected) }}</p>
-        <p v-if="assistantNotices.has(selected)" role="status" class="notice-text assistant-notice">{{ assistantNotices.get(selected) }}</p>
         <div class="composer-box">
           <textarea
             ref="composer" v-model="draft" rows="2" maxlength="2000" aria-label="消息内容"

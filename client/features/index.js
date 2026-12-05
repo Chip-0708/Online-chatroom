@@ -15,8 +15,8 @@
  *   activeTarget / overlay    当前会话（{ kind, id, name }）、覆盖网络状态
  *   draft / setDraft(text)    输入框内容（ref）
  */
-import overlayFeature from "./overlay/index.js";
-import voiceFeature from "./voice/index.js";
+import { overlayFeature } from "./overlay/index.js";
+import { voiceFeature } from "./voice/index.js";
 
 export const FEATURES = [
   overlayFeature,

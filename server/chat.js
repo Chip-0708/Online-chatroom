@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { PUBLIC_CONVERSATION, privateConversationId } from '../shared/messages.js'
 
-import { AI_CHARACTERS, isAiCharacterId } from '../shared/ai.js'
+import { AI_CHARACTERS, findAiCharacter, isAiCharacterId } from '../shared/ai.js'
 import { CHARACTER_USER, createCharacters } from './ai-characters.js'
-import { createChatAssistants } from './ai-assistants.js'
 import { createAgentNodes } from './agent-nodes.js'
 import { createModels } from './ai-models.js'
 import { createTeamChat } from './ai-team.js'
@@ -31,7 +30,6 @@ function credentials(payload, { register = false } = {}) {
 
 export function createChat(accounts, models = createModels(), { agentLog, relay = null, features = FEATURES } = {}) {
   const online = new Map()
-  const assistants = createChatAssistants(models)
   const team = createTeamChat(models)
   const agentNodes = createAgentNodes({
     onChange(ownerId) {
@@ -92,14 +90,15 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
 
     // 私聊 AI 角色：消息只回给发送者，由角色模块生成回复。
     if (isAiCharacterId(to)) {
-      if (!AI_CHARACTERS.some((character) => character.id === to)) {
+      const targetCharacter = findAiCharacter(to)
+      if (!targetCharacter) {
         throw new ChatError('INVALID_RECIPIENT', '找不到这个 AI 角色。')
       }
       const message = {
         messageId: randomUUID(),
         conversationId: privateConversationId(user.id, to),
         sender: user,
-        recipient: CHARACTER_USER,
+        recipient: { id: targetCharacter.id, name: targetCharacter.name, icon: targetCharacter.icon, bot: true },
         text,
         sentAt: new Date().toISOString(),
       }
@@ -138,10 +137,11 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
       for (const target of recipients) if (target.isOpen()) target.send(update)
     }
     broadcast(event)
-    assistants.record(event.message, participants, broadcast, providerId)
     if (!recipient) {
       characters.observePublic(session, event.message, providerId)
       notify('onPublicMessage', session, event.message)
+    } else {
+      characters.observePrivate(session, event.message, participants, broadcast, providerId)
     }
   }
 
@@ -168,7 +168,6 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
 
           session.user = user
           online.set(user.id, session)
-          assistants.connect(session)
           characters.connect(session)
           publishPresence()
           notify('onLogin', session)
@@ -221,7 +220,6 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
       if (session.user && online.get(session.user.id) === session) {
         online.delete(session.user.id)
         team.disconnect(session)
-        assistants.disconnect(session)
         characters.disconnect(session)
         publishPresence()
       }

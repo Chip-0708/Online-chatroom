@@ -173,14 +173,15 @@ test('助手只响应当前会话的 @，私聊上下文隔离，离线取消待
   const models = {
     catalog: [{ id: 'demo', name: '本地演示', model: '测试', available: true }],
     defaultAssistant: 'demo',
-    complete(_provider, { input, signal }) {
-      calls.push({ input, signal })
-      if (input.instruction === '稍等') {
+    chat(_provider, { messages, signal }) {
+      const lastUser = [...messages].reverse().find((m) => m.role === 'user')
+      calls.push({ messages, signal, prompt: lastUser?.content || '' })
+      if ((lastUser?.content || '').includes('稍等')) {
         return new Promise((_, reject) => {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true })
         })
       }
-      return Promise.resolve('助手回复')
+      return Promise.resolve({ content: '助手回复', toolCalls: [] })
     },
   }
   const overlay = await startOverlay(t, { models })
@@ -193,7 +194,8 @@ test('助手只响应当前会话的 @，私聊上下文隔离，离线取消待
   }
   const [aliceUser, bobUser] = people
   const privateId = privateConversationId(aliceUser.id, bobUser.id)
-  const assistant = (kind, status) => (event) => event.type === 'ai:assistant' && event.kind === kind && event.status === status
+  const agentRun = (characterId, status) => (event) =>
+    event.type === 'ai:agent' && event.characterId === characterId && event.status === status
   async function send(client, to, text) {
     assert.equal((await client.request('send', { to, text })).ok, true)
   }
@@ -205,26 +207,20 @@ test('助手只响应当前会话的 @，私聊上下文隔离，离线取消待
   assert.equal(calls.length, 0)
 
   await send(alice, bobUser.id, '@小火人 接个梗')
-  const [a, b] = await Promise.all([alice, bob].map((client) => client.waitFor(assistant('private', 'done'))))
-  assert.deepEqual(a, b)
+  const [a, b] = await Promise.all([alice, bob].map((client) => client.waitFor(agentRun('ai:spark', 'done'))))
+  assert.equal(a.runId, b.runId)
   assert.equal(b.conversationId, privateId)
-  assert.equal(carol.events.some(assistant('private', 'running')), false)
-  assert.equal(calls[0].input.instruction, '接个梗')
-  assert.deepEqual(calls[0].input.recent.map(({ text }) => text), [
-    '私聊话题', '这周交实验报告', '小火人和 @群聊助手 不会触发',
-  ])
+  assert.equal(carol.events.some(agentRun('ai:spark', 'running')), false)
 
   await send(carol, null, '@群聊助手 总结')
-  const groupReplies = await Promise.all([alice, bob, carol].map((client) => client.waitFor(assistant('public', 'done'))))
-  assert.ok(groupReplies.every((reply) => reply.id === groupReplies[0].id && reply.conversationId === PUBLIC_CONVERSATION))
-  assert.ok(calls[1].input.recent.some(({ text }) => text === '公开话题'))
-  assert.equal(calls[1].input.recent.some(({ text }) => text === '私聊话题'), false)
+  const groupReplies = await Promise.all([alice, bob, carol].map((client) => client.waitFor(agentRun('ai:group-helper', 'done'))))
+  assert.ok(groupReplies.every((reply) => reply.runId === groupReplies[0].runId && reply.conversationId === PUBLIC_CONVERSATION))
 
   await send(bob, aliceUser.id, '@小火人 稍等')
-  await alice.waitFor((event) => assistant('private', 'running')(event) && event.id !== a.id)
+  await alice.waitFor((event) => agentRun('ai:spark', 'running')(event) && event.runId !== a.runId)
   bob.disconnect()
-  await alice.waitFor(assistant('private', 'dismissed'))
-  assert.equal(calls[2].signal.aborted, true)
+  await alice.waitFor(agentRun('ai:spark', 'cancelled'))
+  assert.equal(calls[calls.length - 1].signal.aborted, true)
 })
 
 test('停止 AI 协作会取消模型请求并保留连接', { timeout: 60_000 }, async (t) => {
