@@ -413,8 +413,13 @@ test('server/features/agent-os.js: node:heartbeat、agentos:nodes 与 agentos:in
   await assert.rejects(chat.handle(anon, { type: 'agentos:invoke', payload: { node: 'x', tool: 'y' } }), { code: 'LOGIN_REQUIRED' })
   await assert.rejects(chat.handle(alice, { type: 'node:heartbeat', payload: {} }), { code: 'NOT_A_NODE' })
 
+  for (const type of ['agentos:acp_manifest', 'agentos:acp_task', 'agentos:register_dormant']) {
+    await assert.rejects(chat.handle(anon, { type }), { code: 'LOGIN_REQUIRED' })
+  }
+
   // Alice 附着节点
   attachResponder(chat, aliceNode, {
+    pnp_add: async () => ({ needs_confirmation: true, token: 'local-token' }),
     slurm_cluster_status: async (args) => ({ ok: true, partition: args.partition ?? 'all', gpus: 8 }),
   })
   await chat.handle(aliceNode, {
@@ -426,7 +431,7 @@ test('server/features/agent-os.js: node:heartbeat、agentos:nodes 与 agentos:in
         name: 'h100-guian',
         capabilities: ['slurm', 'gpu', 'dit'],
         meta: { host: 'guian-h100', gpus: ['H100x8'] },
-        tools: [{ name: 'slurm_cluster_status', description: 'Slurm 状态' }],
+        tools: [{ name: 'slurm_cluster_status', description: 'Slurm 状态' }, { name: 'pnp_add' }],
       },
     },
   })
@@ -464,6 +469,26 @@ test('server/features/agent-os.js: node:heartbeat、agentos:nodes 与 agentos:in
   assert.equal(inv2.capability, 'dit')
   assert.equal(inv2.result.gpus, 8)
 
+  const manifest = await chat.handle(alice, { type: 'agentos:acp_manifest' })
+  assert.equal(manifest.protocolVersion, 'acp/0.1')
+  assert.equal(manifest.routingPolicy, 'ewma-latency+circuit-breaker+singleflight')
+  assert.ok(manifest.tools.some(t => t.name === 'slurm_cluster_status'))
+  assert.deepEqual((await chat.handle(bob, { type: 'agentos:acp_manifest' })).tools, [])
+  const task = { task: '检查队列', capability: 'gpu', tool: 'slurm_cluster_status' }
+  const acp = (session, payload) => chat.handle(session, { type: 'agentos:acp_task', payload })
+  const cached = await acp(alice, task)
+  assert.equal(cached.status, 'completed')
+  assert.equal(cached.cached, true)
+  assert.equal(cached.output.gpus, 8)
+  assert.equal(cached.node, 'h100-guian')
+  assert.equal(typeof cached.latencyMs, 'number')
+  assert.ok(cached.taskId)
+  assert.equal((await acp(alice, { task: 'pnp_add', node: 'h100-guian' })).status, 'needs_confirmation')
+  assert.equal((await acp(bob, task)).status, 'failed')
+  assert.equal((await acp(bob, { ...task, node: 'h100-guian' })).output.code, 'NODE_NOT_FOUND')
+  const dormant = await chat.handle(alice, { type: 'agentos:register_dormant', payload: { name: 'sleeping' } })
+  assert.equal(dormant.status, 'dormant')
+
   // Bob 跨用户隔离：看不到也调不到 Alice 的节点
   const bobNodes = await chat.handle(bob, { type: 'agentos:nodes' })
   assert.deepEqual(bobNodes.nodes, [])
@@ -475,4 +500,143 @@ test('server/features/agent-os.js: node:heartbeat、agentos:nodes 与 agentos:in
     chat.handle(bob, { type: 'agentos:invoke', payload: { capability: 'slurm', tool: 'slurm_cluster_status' } }),
     { code: 'NODE_NOT_FOUND' },
   )
+})
+
+test('自适应心跳以成功上报为基准，重连延时使用全抖动', async () => {
+  const { heartbeatPolicy, reconnectDelay } = await import('../agent/node.js')
+  let time = 0
+  const initial = { load: [1], memUsedPct: 30, activeJobs: 0, gpuUtil: 0 }
+  const policy = heartbeatPolicy({ initial, heartbeatMs: 100, maxHeartbeatMs: 400, now: () => time, random: () => 0 })
+  let sample = { ...initial, load: [1.2] }
+  assert.equal(policy.shouldSend(sample), false)
+  sample = { ...sample, load: [1.25] }
+  assert.equal(policy.shouldSend(sample), true)
+  policy.sent(sample, true)
+  time += 79
+  assert.equal(policy.shouldSend(sample), false)
+  time++
+  assert.equal(policy.shouldSend(sample), true)
+  policy.sent(sample, false)
+  time += 159
+  assert.equal(policy.shouldSend(sample), false)
+  assert.equal(policy.shouldSend({ ...sample, memUsedPct: 33 }), true)
+  assert.equal(policy.shouldSend({ ...sample, gpuUtil: 5 }), true)
+  assert.equal(policy.shouldSend({ ...sample, activeJobs: 1 }), true)
+  assert.equal(reconnectDelay(0, () => 0.5), 1000)
+  assert.equal(reconnectDelay(12, () => 0.5), 30000)
+})
+
+test('读取合并、独立取消、TTL、EWMA 与重新附着', async () => {
+  let clock = 0
+  const registry = createAgentNodes({ now: () => clock, cacheTtlMs: 100 })
+  const session = mockSession()
+  const spec = { name: 'cluster', capabilities: ['gpu'], mode: 'on-demand', tools: [{ name: 'slurm_cluster_status' }] }
+  const owner = { id: 'a' }
+  const node = registry.registerDormant(owner.id, spec)
+  assert.equal(node.status, 'dormant')
+  const attached = registry.attach(session, owner, spec)
+  assert.equal(attached.id, node.id)
+  const call = (args, options) => registry.callByCapability(owner.id, 'gpu', spec.tools[0].name, args, options)
+  const controller = new AbortController()
+  const first = call({ x: 1, y: 2 }, { signal: controller.signal })
+  const second = call({ y: 2, x: 1 })
+  assert.equal(session.events.length, 1)
+  controller.abort()
+  await assert.rejects(first, { name: 'AbortError' })
+  assert.equal(registry.list(owner.id)[0].inflightCalls, 1)
+  clock = 40
+  registry.result(session, { callId: session.events[0].callId, ok: true, result: 'one' })
+  assert.equal((await second).result, 'one')
+  assert.equal((await call({ x: 1, y: 2 })).cached, true)
+  clock += 101
+  const third = call({ x: 1, y: 2 })
+  clock += 120
+  registry.result(session, { callId: session.events[1].callId, ok: true, result: 'two' })
+  assert.equal((await third).result, 'two')
+  assert.equal(registry.list(owner.id)[0].callDurationEwmaMs, 50)
+  registry.detach(session, { keepDormant: true })
+  assert.equal(registry.list(owner.id)[0].status, 'dormant')
+  registry.attach(session, owner, spec)
+  const fresh = call({ x: 1, y: 2 })
+  assert.equal(session.events.length, 3)
+  registry.result(session, { callId: session.events[2].callId, ok: true, result: 'fresh' })
+  assert.equal((await fresh).result, 'fresh')
+})
+
+test('熔断持续 30 秒，半开只允许一次探测', async () => {
+  let clock = 0
+  const registry = createAgentNodes({ now: () => clock })
+  const [broken, other] = [mockSession(), mockSession()]
+  for (const [session, name] of [[broken, 'a'], [other, 'b']]) {
+    registry.attach(session, { id: 'u' }, { name, capabilities: ['gpu'], tools: [{ name: 'check_gpu' }] })
+  }
+  const call = () => registry.call('u', 'a', 'check_gpu')
+  for (let i = 0; i < 3; i++) {
+    const pending = call()
+    registry.result(broken, { callId: broken.events.at(-1).callId, ok: false })
+    await assert.rejects(pending, { code: 'NODE_TOOL_ERROR' })
+  }
+  assert.equal(registry.list('u')[0].circuitState, 'open')
+  assert.equal(registry.findByCapability('u', 'gpu')[0].name, 'b')
+  const routed = registry.callByCapability('u', 'gpu', 'check_gpu')
+  registry.result(other, { callId: other.events[0].callId, ok: true })
+  assert.equal((await routed).node, 'b')
+  clock += 30000
+  const probe = call()
+  assert.equal(registry.list('u')[0].circuitState, 'half-open')
+  await assert.rejects(async () => call(), { code: 'CIRCUIT_OPEN' })
+  registry.result(broken, { callId: broken.events.at(-1).callId, ok: true })
+  await probe
+  assert.equal(registry.list('u')[0].circuitState, 'closed')
+})
+
+test('生态工具发现、参数确认与 H100 单次 SSH 查询', async t => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const home = await mkdtemp(join(tmpdir(), 'agent-os-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const script = join(home, '.agents/skills/pnp-todo/scripts/pnp.py')
+  await mkdir(join(home, '.agents/skills/pnp-todo/scripts'), { recursive: true })
+  await writeFile(script, '')
+  await mkdir(join(home, '.gemini/config/skills/test'), { recursive: true })
+  await writeFile(join(home, '.gemini/config/skills/test/SKILL.md'), '---\nname: test\ndescription: >\n  Local\n  inventory\n---\n')
+  await mkdir(join(home, '.ssh'))
+  await writeFile(join(home, '.ssh/config'), 'Host other h100\n  HostName compute.example\n')
+  const calls = []
+  const { tools } = await autoDiscoverTools({ home, env: {}, exec: async (cmd, args, options) => {
+    calls.push({ cmd, args, options })
+    if (cmd === 'codex') return { stdout: 'ok' }
+    if (cmd === 'python3') return { stdout: args[1] === 'list' ? '[{"title":"todo"}]' : 'ok' }
+    if (cmd === 'ssh') return { stdout: args.at(-1).includes('sbatch') ? '123;cluster\n' : 'n1|gpu|idle|8|1024|gpu:1\n---\n77|demo|me|R|gpu|0:01|n1\n' }
+    throw new Error('missing')
+  } })
+  const byName = Object.fromEntries(tools.map(tool => [tool.name, tool.run]))
+  const inventory = await byName.list_local_skills()
+  assert.ok(inventory.clis.includes('codex'))
+  assert.ok(inventory.skills.some(s => s.name === 'test' && s.description === 'Local inventory'))
+  assert.deepEqual(await byName.pnp_list(), [{ title: 'todo' }])
+  assert.deepEqual(calls.at(-1).args, [script, 'list', '--json'])
+  const args = { title: '周报', due: '2026-12-07', category: '研究' }
+  const pending = await byName.pnp_add(args)
+  assert.equal(pending.needs_confirmation, true)
+  assert.equal(calls.filter(c => c.args[1] === 'add').length, 0)
+  await assert.rejects(byName.pnp_add({ ...args, due: '2026-02-31' }))
+  await assert.rejects(byName.pnp_add({ ...args, category: '改', token: pending.token }))
+  await byName.pnp_add({ ...args, token: pending.token })
+  assert.equal(calls.at(-1).cmd, 'python3')
+  await assert.rejects(byName.pnp_add({ ...args, token: pending.token }))
+  const run = { cli: 'codex', prompt: '--help' }
+  const permit = await byName.run_acp_agent_cli(run)
+  await assert.rejects(byName.run_acp_agent_cli({ ...run, cli: 'bash' }))
+  await byName.run_acp_agent_cli({ ...run, token: permit.token })
+  assert.ok(calls.at(-1).args.includes('read-only'))
+  const status = await byName.h100_ondemand_status()
+  assert.equal(status.nodeCount, 1)
+  assert.equal(status.queuePreview[0].jobId, '77')
+  assert.equal(calls.filter(c => c.cmd === 'ssh').length, 1)
+  const submit = await byName.h100_ondemand_submit_dit({ gpus: 2 })
+  assert.equal(calls.filter(c => c.cmd === 'ssh').length, 1)
+  assert.equal((await byName.h100_ondemand_submit_dit({ gpus: 2, token: submit.token })).jobId, '123')
+  assert.match(calls.at(-1).options.input, /#SBATCH --gpus=2/)
 })

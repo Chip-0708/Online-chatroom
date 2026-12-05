@@ -15,7 +15,7 @@ const MAX_TOOLS = 32
 const MAX_CAPABILITIES = 32
 const MAX_RESULT_CHARS = 16_000
 const CALL_TIMEOUT = 20_000
-const DEFAULT_HEARTBEAT_MS = 15_000
+const DEFAULT_HEARTBEAT_MS = 20_000
 const MIN_HEARTBEAT_MS = 1_000
 const MAX_HEARTBEAT_MS = 300_000
 
@@ -34,7 +34,9 @@ function validateTools(tools) {
     if (typeof schema !== 'object' || schema === null || schema.type !== 'object') {
       throw new ChatError('INVALID_NODE', `工具 ${name} 的 inputSchema 须为 object 类型的 JSON Schema。`)
     }
-    return { name, description: String(tool.description ?? '').slice(0, 300), inputSchema: schema }
+    const annotations = typeof tool.annotations?.readOnlyHint === 'boolean'
+      ? { readOnlyHint: tool.annotations.readOnlyHint } : undefined
+    return { name, ...(annotations && { annotations }), description: String(tool.description ?? '').slice(0, 300), inputSchema: schema }
   })
 }
 
@@ -117,12 +119,28 @@ function sanitizeHeartbeatInterval(value) {
   return Math.min(Math.max(Math.round(num), MIN_HEARTBEAT_MS), MAX_HEARTBEAT_MS)
 }
 
-export function createAgentNodes({ onChange = () => {}, now = () => Date.now() } = {}) {
+const READ_TOOLS = new Set([
+  'tailscale_status', 'system_status', 'slurm_cluster_status', 'h100_ondemand_status',
+  'alphaxiv_search', 'hf_search_models', 'pnp_list', 'list_local_skills', 'list_jobs', 'list_services',
+])
+
+function readKey(tool, args, tools) {
+  const hint = tools.find(t => t.name === tool)?.annotations?.readOnlyHint
+  if (!(hint ?? READ_TOOLS.has(tool)) || Object.hasOwn(args, 'token')
+    || tools.find(t => t.name === tool)?.inputSchema.properties?.token) return null
+  return JSON.stringify([tool, args], (_, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+  })
+}
+
+export function createAgentNodes({ onChange = () => {}, now = Date.now, random = Math.random, cacheTtlMs = 10_000 } = {}) {
   const nodes = new Map()
   const bySession = new Map()
 
   function computeStatus(node) {
-    const threshold = Math.max(node.heartbeatIntervalMs * 2.5, 30_000)
+    if (!node.session) return 'dormant'
+    const threshold = Math.max(node.maxHeartbeatMs * 2.5, 30_000)
     return (now() - node.lastSeenMs) > threshold ? 'stale' : 'online'
   }
 
@@ -139,6 +157,12 @@ export function createAgentNodes({ onChange = () => {}, now = () => Date.now() }
       lastSeen: node.lastSeen,
       metrics: { ...node.metrics },
       status: computeStatus(node),
+      mode: node.mode,
+      maxHeartbeatMs: node.maxHeartbeatMs,
+      callDurationEwmaMs: node.ewma,
+      inflightCalls: node.calls.size,
+      circuitState: circuitState(node),
+      cacheStats: { ...node.stats },
     }
   }
 
@@ -164,111 +188,170 @@ export function createAgentNodes({ onChange = () => {}, now = () => Date.now() }
     return [...caps.values()].sort((a, b) => a.capability.localeCompare(b.capability))
   }
 
-  function scoreNode(node) {
-    const status = computeStatus(node)
-    const statusScore = status === 'online' ? 0 : 10_000
-    const load = Array.isArray(node.metrics?.load)
-      ? Number(node.metrics.load[0] ?? 0)
-      : (typeof node.metrics?.load === 'number' ? node.metrics.load : 0)
-    const gpuUtil = typeof node.metrics?.gpuUtil === 'number' ? node.metrics.gpuUtil / 100 : 0
-    const activeJobs = typeof node.metrics?.activeJobs === 'number' ? node.metrics.activeJobs * 0.5 : 0
-    const inFlight = node.calls.size * 2
-    return statusScore + load + gpuUtil + activeJobs + inFlight
+  function circuitState(node) {
+    if (node.openUntil === null) return 'closed'
+    return now() < node.openUntil ? 'open' : 'half-open'
   }
 
-  function findByCapability(ownerId, capability, { tool = null } = {}) {
-    if (typeof capability !== 'string' || !capability.trim()) return []
-    const needle = capability.trim().toLowerCase()
-    const matched = [...nodes.values()].filter((node) => {
-      if (node.ownerId !== ownerId) return false
-      if (!node.capabilities.includes(needle)) return false
-      if (tool && !node.tools.some((item) => item.name === tool)) return false
-      return true
-    })
-    matched.sort((a, b) => {
-      const diff = scoreNode(a) - scoreNode(b)
-      if (diff !== 0) return diff
-      return b.lastSeenMs - a.lastSeenMs
-    })
-    return matched.map(summary)
+  function priority(node) {
+    if (!node.session) return 3
+    if (circuitState(node) === 'open' || node.probe) return 2
+    return computeStatus(node) === 'online' ? 0 : 1
   }
 
-  function remove(node, reason) {
-    nodes.delete(node.id)
-    bySession.delete(node.session)
-    for (const pending of node.calls.values()) pending.reject(new ChatError('NODE_OFFLINE', reason))
-    node.calls.clear()
-    onChange(node.ownerId)
+  function score(node) {
+    const { load, gpuUtil = 0, activeJobs = 0 } = node.metrics
+    return (node.ewma ?? 20) * (1 + node.calls.size) + Number((Array.isArray(load) ? load[0] : load) || 0)
+      + Number(gpuUtil) / 100 + Number(activeJobs) * 0.5
   }
 
-  function invokeNode(node, tool, args, { signal } = {}) {
-    if (!node.tools.some((item) => item.name === tool)) {
-      throw new ChatError('TOOL_NOT_FOUND', `节点 ${node.name} 没有声明工具 ${tool}。`)
+  function candidates(ownerId, capability, tool) {
+    const cap = typeof capability === 'string' ? capability.trim().toLowerCase() : ''
+    return [...nodes.values()].filter(n => n.ownerId === ownerId && n.capabilities.includes(cap)
+      && (!tool || n.tools.some(t => t.name === tool)))
+  }
+
+  function compare(a, b) {
+    return priority(a) - priority(b) || score(a) - score(b) || b.lastSeenMs - a.lastSeenMs
+  }
+
+  function findByCapability(ownerId, capability, { tool } = {}) {
+    return candidates(ownerId, capability, tool).sort(compare).map(summary)
+  }
+
+  function register(session, ownerId, spec) {
+    if (session && bySession.has(session)) throw new ChatError('ALREADY_ATTACHED', '当前连接已经注册为节点。')
+    const name = spec?.name
+    if (typeof name !== 'string' || !NODE_NAME.test(name)) throw new ChatError('INVALID_NODE', '节点名称无效。')
+    const old = [...nodes.values()].find(n => n.name === name && n.ownerId === ownerId)
+    if (old?.session) throw new ChatError('NODE_EXISTS', `已有同名节点 ${name}。`)
+    const mode = session ? (spec.mode ?? spec.meta?.mode ?? old?.mode ?? 'always-on') : 'on-demand'
+    if (!['on-demand', 'always-on'].includes(mode)) throw new ChatError('INVALID_NODE', '节点模式无效。')
+    const ts = now()
+    const iso = new Date(ts).toISOString()
+    const heartbeatIntervalMs = sanitizeHeartbeatInterval(spec.heartbeatIntervalMs)
+    const node = {
+      id: old?.id ?? randomUUID(), name, ownerId, session, mode,
+      ip: session?.address ?? null, since: iso, lastSeen: session ? iso : null, lastSeenMs: ts,
+      heartbeatIntervalMs, maxHeartbeatMs: Math.max(heartbeatIntervalMs, sanitizeHeartbeatInterval(spec.maxHeartbeatMs ?? heartbeatIntervalMs)),
+      tools: !session && !spec.tools?.length ? [] : validateTools(spec.tools),
+      capabilities: sanitizeCapabilities(spec.capabilities), meta: { ...sanitizeMeta(spec.meta), mode },
+      metrics: sanitizeMetrics(spec.metrics), calls: new Map(), flights: new Map(), cache: new Map(), tokens: new Map(),
+      stats: { hits: 0, misses: 0, coalesced: 0 }, generation: 0,
+      ewma: null, failures: 0, openUntil: null, probe: null, circuitEpoch: 0,
     }
-    if (args === null || typeof args !== 'object' || Array.isArray(args)) {
-      throw new ChatError('INVALID_ARGUMENTS', 'arguments 须为对象。')
+    nodes.set(node.id, node)
+    if (session) bySession.set(session, node)
+    onChange(ownerId)
+    return summary(node)
+  }
+
+  function validateArgs(args) {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new ChatError('INVALID_ARGUMENTS', 'arguments 须为对象。')
+  }
+
+  function invoke(node, tool, args, { signal, timeoutMs = CALL_TIMEOUT } = {}) {
+    validateArgs(args)
+    signal?.throwIfAborted()
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300_000) {
+      throw new ChatError('INVALID_ARGUMENTS', 'timeoutMs 须为 1 至 300000 的整数。')
     }
-    const callId = randomUUID()
+    if (!node.session) throw new ChatError('NODE_OFFLINE', `节点 ${node.name} 已休眠。`)
+    if (!node.tools.some(t => t.name === tool)) throw new ChatError('TOOL_NOT_FOUND', `节点 ${node.name} 没有声明工具 ${tool}。`)
+    const state = circuitState(node)
+    if (state === 'open') throw new ChatError('CIRCUIT_OPEN', `节点 ${node.name} 已熔断。`)
+    const key = readKey(tool, args, node.tools)
+    const hit = node.cache.get(key)
+    if (state === 'closed' && hit && hit.until > now()) {
+      node.stats.hits++
+      return Promise.resolve({ node: node.name, cached: true, result: structuredClone(hit.value) })
+    }
+    let flight = node.flights.get(key)
+    if (state === 'half-open' && flight?.id !== node.probe) flight = undefined
+    const fresh = !flight
+    if (fresh) {
+      if (node.probe) throw new ChatError('CIRCUIT_OPEN', `节点 ${node.name} 正在探测。`)
+      const id = randomUUID()
+      const started = now()
+      const epoch = node.circuitEpoch
+      const generation = node.generation
+      const waiters = new Set()
+      function finish(error, value, measure = true) {
+        if (!node.calls.delete(id)) return
+        if (node.flights.get(key) === flight) node.flights.delete(key)
+        if (node.probe === id) node.probe = null
+        if (measure && epoch === node.circuitEpoch) {
+          if (error) {
+            node.failures++
+            if (node.failures >= 3 || state === 'half-open') {
+              node.openUntil = now() + 30_000
+              node.circuitEpoch++
+            }
+          } else {
+            node.failures = 0
+            node.openUntil = null
+          }
+        }
+        if (!error) {
+          const sample = Math.max(0, now() - started)
+          node.ewma = node.ewma === null ? sample : 0.875 * node.ewma + 0.125 * sample
+          if (value?.needs_confirmation && typeof value.token === 'string') {
+            for (const [token, expiry] of node.tokens) if (expiry <= now()) node.tokens.delete(token)
+            node.tokens.set(value.token, value.expiresAt ?? now() + (value.expires_in_seconds ?? 120) * 1000)
+          } else if (key && generation === node.generation) {
+            const ttl = tool === 'h100_ondemand_status' ? 15_000 : cacheTtlMs
+            if (node.cache.size >= 256) node.cache.delete(node.cache.keys().next().value)
+            node.cache.set(key, { value, until: now() + ttl })
+          } else if (!key) {
+            node.cache.clear()
+            node.flights.clear()
+            node.generation++
+          }
+          if (args.token) node.tokens.delete(args.token)
+        }
+        for (const settle of waiters) settle(error, value)
+      }
+      flight = { id, waiters, finish }
+      node.calls.set(id, flight)
+      if (state === 'half-open') node.probe = id
+      if (key) {
+        node.flights.set(key, flight)
+        node.stats.misses++
+      }
+    } else node.stats.coalesced++
     return new Promise((resolve, reject) => {
-      const cleanup = () => {
+      function settle(error, result) {
         clearTimeout(timer)
-        signal?.removeEventListener('abort', onAbort)
-        node.calls.delete(callId)
+        signal?.removeEventListener('abort', abort)
+        flight.waiters.delete(settle)
+        if (error) reject(error)
+        else resolve({ node: node.name, cached: false, result: structuredClone(result) })
       }
-      const onAbort = () => {
-        cleanup()
-        reject(signal.reason)
+      function leave(error, measure) {
+        settle(error)
+        if (!flight.waiters.size) flight.finish(error, undefined, measure)
       }
-      const timer = setTimeout(() => {
-        cleanup()
-        reject(new ChatError('NODE_TIMEOUT', `节点 ${node.name} 在 ${CALL_TIMEOUT / 1000} 秒内没有返回结果。`))
-      }, CALL_TIMEOUT)
-      signal?.addEventListener('abort', onAbort, { once: true })
-      node.calls.set(callId, {
-        resolve: (value) => { cleanup(); resolve(value) },
-        reject: (error) => { cleanup(); reject(error) },
-      })
-      node.session.send({ type: 'node:call', callId, tool, arguments: args })
+      const abort = () => leave(signal.reason, false)
+      const timer = setTimeout(() => leave(new ChatError('NODE_TIMEOUT', `节点 ${node.name} 调用超时。`), true), timeoutMs)
+      flight.waiters.add(settle)
+      signal?.addEventListener('abort', abort, { once: true })
+      if (fresh) {
+        try { node.session.send({ type: 'node:call', callId: flight.id, tool, arguments: args }) }
+        catch (error) { flight.finish(error) }
+      }
     })
+  }
+
+  function direct(ownerId, nodeName, tool, args = {}, options) {
+    const node = [...nodes.values()].find(n => n.ownerId === ownerId && (n.name === nodeName || n.id === nodeName))
+    if (!node) throw new ChatError('NODE_NOT_FOUND', `找不到节点 ${nodeName}。`)
+    return invoke(node, tool, args, options)
   }
 
   return {
-    list,
-    listCapabilities,
-    findByCapability,
-
-    attach(session, owner, payload) {
-      if (bySession.has(session)) throw new ChatError('ALREADY_ATTACHED', '当前连接已经注册为节点。')
-      const name = payload?.name
-      if (typeof name !== 'string' || !NODE_NAME.test(name)) {
-        throw new ChatError('INVALID_NODE', '节点名使用 1–32 位字母、数字、点、下划线或连字符。')
-      }
-      if ([...nodes.values()].some((node) => node.ownerId === owner.id && node.name === name)) {
-        throw new ChatError('NODE_EXISTS', `${owner.name} 名下已有同名节点 ${name}。`)
-      }
-      const ts = now()
-      const iso = new Date(ts).toISOString()
-      const node = {
-        id: randomUUID(),
-        name,
-        ownerId: owner.id,
-        ip: session.address ?? null,
-        since: iso,
-        lastSeenMs: ts,
-        lastSeen: iso,
-        heartbeatIntervalMs: sanitizeHeartbeatInterval(payload?.heartbeatIntervalMs),
-        capabilities: sanitizeCapabilities(payload?.capabilities),
-        meta: sanitizeMeta(payload?.meta),
-        metrics: sanitizeMetrics(payload?.metrics),
-        tools: validateTools(payload.tools),
-        session,
-        calls: new Map(),
-      }
-      nodes.set(node.id, node)
-      bySession.set(session, node)
-      onChange(owner.id)
-      return summary(node)
-    },
+    list, listCapabilities, findByCapability, callDetailed: direct,
+    attach(session, owner, spec) { return register(session, owner.id, spec) },
+    registerDormant(ownerId, spec) { return register(null, ownerId, spec) },
 
     heartbeat(session, payload = {}) {
       const node = bySession.get(session)
@@ -289,34 +372,46 @@ export function createAgentNodes({ onChange = () => {}, now = () => Date.now() }
       return summary(node)
     },
 
-    detach(session) {
+    detach(session, { keepDormant = false } = {}) {
       const node = bySession.get(session)
-      if (node) remove(node, `节点 ${node.name} 已离线。`)
+      if (!node) return
+      bySession.delete(session)
+      for (const flight of node.calls.values()) flight.finish(new ChatError('NODE_OFFLINE', `节点 ${node.name} 已离线。`), undefined, false)
+      if (node.mode === 'on-demand' && keepDormant) {
+        node.session = null
+        node.ip = null
+        node.cache.clear()
+        node.tokens.clear()
+      } else nodes.delete(node.id)
+      onChange(node.ownerId)
     },
 
-    isNode(session) {
-      return bySession.has(session)
+    isNode(session) { return bySession.has(session) },
+    async call(ownerId, nodeName, tool, args, options) {
+      return (await direct(ownerId, nodeName, tool, args, options)).result
     },
-
-    /** 以 ownerId 的身份调用其名下节点的工具，返回节点给出的结果。 */
-    call(ownerId, nodeName, tool, args = {}, { signal } = {}) {
-      const node = [...nodes.values()].find((item) => item.ownerId === ownerId && (item.name === nodeName || item.id === nodeName))
-      if (!node) {
-        const names = list(ownerId).map((item) => item.name)
-        throw new ChatError('NODE_NOT_FOUND', names.length ? `找不到节点 ${nodeName}，可用节点：${names.join('、')}。` : '你名下没有在线的 Agent 节点。')
+    async callByCapability(ownerId, capability, tool, args = {}, options) {
+      validateArgs(args)
+      let pool = candidates(ownerId, capability, tool)
+      if (args.token) pool = pool.filter(n => n.tokens.get(args.token) > now())
+      if (!pool.length) throw new ChatError('NODE_NOT_FOUND', `找不到与 ${capability} 和 ${tool} 匹配的节点。`)
+      const rank = Math.min(...pool.map(priority))
+      pool = pool.filter(n => priority(n) === rank)
+      let chosen = pool.find(n => {
+        const key = readKey(tool, args, n.tools)
+        return key && (n.flights.has(key) || (circuitState(n) === 'closed' && n.cache.get(key)?.until > now()))
+      })
+      if (!chosen) {
+        const [first] = pool.splice(Math.floor(random() * pool.length), 1)
+        const second = pool[Math.floor(random() * pool.length)]
+        chosen = second && compare(second, first) < 0 ? second : first
       }
-      return invokeNode(node, tool, args, { signal })
-    },
-
-    /** 按 capability 自动路由到 ownerId 名下最健康的匹配节点执行工具。 */
-    async callByCapability(ownerId, capability, tool, args = {}, { signal } = {}) {
-      const candidates = findByCapability(ownerId, capability, { tool })
-      if (!candidates.length) {
-        throw new ChatError('NODE_NOT_FOUND', `找不到具备能力 ${capability} 且提供工具 ${tool} 的在线节点。`)
+      try {
+        return await invoke(chosen, tool, args, options)
+      } catch (error) {
+        if (error instanceof ChatError) error.node = chosen.name
+        throw error
       }
-      const chosen = candidates[0]
-      const result = await this.call(ownerId, chosen.name, tool, args, { signal })
-      return { node: chosen.name, result }
     },
 
     result(session, payload) {
@@ -326,9 +421,9 @@ export function createAgentNodes({ onChange = () => {}, now = () => Date.now() }
       if (payload.ok) {
         let text = JSON.stringify(payload.result ?? null)
         if (text.length > MAX_RESULT_CHARS) text = JSON.stringify({ truncated: true, preview: text.slice(0, MAX_RESULT_CHARS) })
-        pending.resolve(JSON.parse(text))
+        pending.finish(null, JSON.parse(text))
       } else {
-        pending.reject(new ChatError('NODE_TOOL_ERROR', String(payload.error ?? '节点执行失败。').slice(0, 300)))
+        pending.finish(new ChatError('NODE_TOOL_ERROR', String(payload.error ?? '节点执行失败。').slice(0, 300)))
       }
     },
   }

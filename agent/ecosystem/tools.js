@@ -9,7 +9,7 @@
 //       slurm_cluster_status、slurm_my_jobs、slurm_submit_dit_demo（带一次性二次确认机制）
 
 import { execFile } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { readFile, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -27,38 +27,18 @@ const SLURM_PARTITION_RE = /^[A-Za-z0-9_.-]{1,48}$/
 const SLURM_TIME_RE = /^(?:[0-9]{1,2}-)?[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?$/
 
 async function defaultExec(cmd, args = [], options = {}) {
-  const { stdout, stderr } = await execFileAsync(cmd, args, {
+  const result = execFileAsync(cmd, args, {
     timeout: options.timeout ?? 15_000,
+    killSignal: 'SIGKILL',
     maxBuffer: options.maxBuffer ?? 2 * 1024 * 1024,
     env: options.env ?? process.env,
-    input: options.input,
   })
+  result.child.stdin.on('error', error => {
+    if (error.code !== 'EPIPE') result.child.kill('SIGKILL')
+  })
+  result.child.stdin.end(options.input)
+  const { stdout, stderr } = await result
   return { stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }
-}
-
-async function execWithStdin(cmd, args, stdinText, { exec = defaultExec, timeout = 15_000 } = {}) {
-  if (exec !== defaultExec) {
-    return exec(cmd, args, { input: stdinText, timeout })
-  }
-  const { spawn } = await import('node:child_process')
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] })
-    let stdout = ''
-    let stderr = ''
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL')
-      reject(new Error(`命令超时：${cmd}`))
-    }, timeout)
-    child.stdout.on('data', (chunk) => { stdout += chunk.toString() })
-    child.stderr.on('data', (chunk) => { stderr += chunk.toString() })
-    child.on('error', (err) => { clearTimeout(timer); reject(err) })
-    child.on('close', (code) => {
-      clearTimeout(timer)
-      if (code === 0) resolve({ stdout, stderr })
-      else reject(new Error((stderr || stdout || `${cmd} 退出码 ${code}`).trim()))
-    })
-    child.stdin.end(stdinText)
-  })
 }
 
 async function commandAvailable(exec, cmd, args = ['--version']) {
@@ -623,12 +603,15 @@ export function createSlurmTools({
   env = process.env,
   now = () => Date.now(),
   confirmTtlMs,
+  proxy = false,
 } = {}) {
+  const ssh = ['-o', 'ConnectTimeout=8', '-o', 'BatchMode=yes', 'h100']
+  const submitTool = proxy ? 'h100_ondemand_submit_dit' : 'slurm_submit_dit_demo'
   const confirmations = createConfirmationStore({ ttlMs: confirmTtlMs, now })
 
-  return [
+  const tools = [
     {
-      name: 'slurm_cluster_status',
+      name: proxy ? 'h100_ondemand_status' : 'slurm_cluster_status',
       description: '查询 Slurm GPU 集群节点状态（sinfo）与当前队列概览（squeue）。',
       inputSchema: {
         type: 'object',
@@ -644,15 +627,25 @@ export function createSlurmTools({
           sinfoArgs.push('-p', partition.trim())
           squeueArgs.push('-p', partition.trim())
         }
-        const [sinfoRes, squeueRes] = await Promise.all([
-          exec('sinfo', sinfoArgs),
-          exec('squeue', squeueArgs),
-        ])
-        const nodes = sinfoRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line) => {
+        let nodeText, jobText
+        if (proxy) {
+          const quoted = argv => argv.map(arg => `'${arg}'`).join(' ')
+          const command = `sinfo ${quoted(sinfoArgs)} && echo --- && squeue -u "$(whoami)" ${quoted(squeueArgs)}`
+          const { stdout } = await exec('ssh', [...ssh, command])
+          const parts = stdout.split(/^---\r?$/m)
+          if (parts.length !== 2) throw new Error('H100 返回的节点与作业数据格式无效。')
+          nodeText = parts[0]
+          jobText = parts[1]
+        } else {
+          const outputs = await Promise.all([exec('sinfo', sinfoArgs), exec('squeue', squeueArgs)])
+          nodeText = outputs[0].stdout
+          jobText = outputs[1].stdout
+        }
+        const nodes = nodeText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line) => {
           const [node, part, state, cpus, memMb, gres] = line.split('|')
           return { node, partition: part, state, cpus: Number(cpus) || cpus, memMb: Number(memMb) || memMb, gres }
         })
-        const jobs = squeueRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line) => {
+        const jobs = jobText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line) => {
           const [jobId, name, user, state, part, elapsed, reason] = line.split('|')
           return { jobId, name, user, state, partition: part, elapsed, reason }
         })
@@ -689,7 +682,7 @@ export function createSlurmTools({
       },
     },
     {
-      name: 'slurm_submit_dit_demo',
+      name: submitTool,
       description: '提交安全的只读 DiT/WAM/VLA GPU 多模态推理自检 Slurm 作业（需二次确认：首次调用返回确认 token，携带 token 再次调用后才执行 sbatch）。',
       inputSchema: {
         type: 'object',
@@ -718,7 +711,7 @@ export function createSlurmTools({
         if (cleanPart && !SLURM_PARTITION_RE.test(cleanPart)) {
           throw new Error(`非法的分区名：${cleanPart}`)
         }
-        const gpuCount = Number.parseInt(gpus, 10)
+        const gpuCount = Number(gpus)
         if (!Number.isInteger(gpuCount) || gpuCount < 1 || gpuCount > 8) {
           throw new Error('gpus 须为 1–8 的整数。')
         }
@@ -741,19 +734,20 @@ export function createSlurmTools({
         const summary = `提交安全只读 DiT/WAM/VLA 自检作业 ${cleanName}（profile=${modelProfile}, gpus=${gpuCount}, time=${cleanTime}${cleanPart ? `, partition=${cleanPart}` : ''}）`
 
         if (!token) {
-          const issued = confirmations.issue('slurm_submit_dit_demo', normalizedArgs, summary)
+          const issued = confirmations.issue(submitTool, normalizedArgs, summary)
           return {
             needs_confirmation: true,
-            token: issued.token,
-            expiresAt: issued.expiresAt,
+            ...issued,
             summary,
             params: normalizedArgs,
           }
         }
 
-        confirmations.verifyAndConsume(token, 'slurm_submit_dit_demo', normalizedArgs)
+        confirmations.verifyAndConsume(token, submitTool, normalizedArgs)
         const script = buildSafeDitDemoScript(normalizedArgs)
-        const { stdout, stderr } = await execWithStdin('sbatch', ['--parsable'], script, { exec })
+        const { stdout, stderr } = proxy
+          ? await exec('ssh', [...ssh, 'sbatch --parsable'], { input: script })
+          : await exec('sbatch', ['--parsable'], { input: script })
         const jobId = stdout.trim().split(';')[0]
         return {
           submitted: true,
@@ -768,6 +762,7 @@ export function createSlurmTools({
       },
     },
   ]
+  return proxy ? tools.filter(tool => tool.name !== 'slurm_my_jobs') : tools
 }
 
 // ---------- 自动发现入口 ----------
@@ -777,6 +772,7 @@ export async function autoDiscoverTools({
   fetchFn = globalThis.fetch,
   env = process.env,
   readFileFn = readFile,
+  home = env.HOME || homedir(),
   enableSlurm,
   enableTailscale,
   enableGitHub,
@@ -837,9 +833,118 @@ export async function autoDiscoverTools({
     capabilities.add('vla')
   }
 
+  const local = await discoverLocalTools({ home, exec, readFileFn, now, confirmTtlMs })
+  tools.push(...local.tools)
+  for (const cap of local.capabilities) capabilities.add(cap)
+  if (!hasSlurm) {
+    const config = await readFileFn(join(home, '.ssh', 'config'), 'utf8').catch(() => '')
+    const hasAlias = config.split(/\r?\n/).some(line => {
+      const [directive, ...hosts] = line.split('#')[0].trim().split(/\s+/)
+      return directive.toLowerCase() === 'host' && hosts.includes('h100')
+    })
+    if (hasAlias) {
+      tools.push(...createSlurmTools({ exec, env, now, confirmTtlMs, proxy: true }))
+      for (const cap of ['h100', 'slurm', 'gpu', 'dit', 'vla']) capabilities.add(cap)
+    }
+  }
+
   return {
     tools,
     capabilities: [...capabilities],
     detected,
   }
+}
+
+async function localSkills(home, readFileFn) {
+  const result = []
+  for (const root of ['.agents/skills', '.gemini/config/skills']) {
+    const directory = join(home, root)
+    const entries = await readdir(directory, { withFileTypes: true }).catch(error => {
+      if (error.code === 'ENOENT') return []
+      throw error
+    })
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+      const path = join(directory, entry.name, 'SKILL.md')
+      const text = await readFileFn(path, 'utf8').catch(error => {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return ''
+        throw error
+      })
+      if (!text) continue
+      const header = text.replace(/\r\n/g, '\n').match(/^---[ \t]*\n([\s\S]*?)\n---(?:\n|$)/)?.[1] ?? ''
+      const fields = {}
+      for (const match of header.matchAll(/^(name|description):[ \t]*([^\n]*)((?:\n[ \t]+[^\n]*)*)/gm)) {
+        const [, key, first, rest] = match
+        const multiline = /^[|>][+-]?$/.test(first.trim())
+        const pieces = [multiline ? '' : first.trim(), ...rest.split('\n').map(line => line.trim())].filter(Boolean)
+        fields[key] = pieces.join(first.startsWith('|') ? '\n' : ' ').replace(/^(['"])([\s\S]*)\1$/, '$2')
+      }
+      result.push({ name: fields.name || entry.name, description: fields.description || '', path })
+    }
+  }
+  return result.sort((a, b) => a.path.localeCompare(b.path))
+}
+
+async function discoverLocalTools({ home, exec, readFileFn, now, confirmTtlMs }) {
+  const commands = ['codex', 'claude', 'agy', 'gh', 'tailscale', 'uv', 'ffmpeg', 'pandoc']
+  const available = await Promise.all(commands.map(cmd => commandAvailable(exec, cmd,
+    [cmd === 'ffmpeg' ? '-version' : cmd === 'tailscale' ? 'version' : '--version'])))
+  const clis = commands.filter((_, i) => available[i])
+  const agents = clis.filter(cmd => ['codex', 'claude'].includes(cmd))
+  const capabilities = ['skills']
+  const store = createConfirmationStore({ now, ttlMs: confirmTtlMs })
+  const tools = [{ name: 'list_local_skills', description: '列出本机 Skill 和 CLI。',
+    inputSchema: { type: 'object', properties: {} },
+    async run() { return { skills: await localSkills(home, readFileFn), clis } },
+  }]
+  if (agents.length) {
+    capabilities.push('acp')
+    tools.push({ name: 'run_acp_agent_cli', description: '经确认后执行本机只读 Agent 任务。',
+      inputSchema: { type: 'object', required: ['cli', 'prompt'], properties: {
+        cli: { type: 'string', enum: agents }, prompt: { type: 'string', maxLength: 16000 }, token: { type: 'string' },
+      } },
+      async run({ cli, prompt, token } = {}) {
+        if (!agents.includes(cli) || typeof prompt !== 'string' || !prompt.trim() || prompt.length > 16000) {
+          throw new Error('CLI 或提示词无效。')
+        }
+        const args = { cli, prompt }
+        const summary = `运行 ${cli} 只读任务：${prompt}`
+        if (!token) return store.issue('run_acp_agent_cli', args, summary)
+        store.verifyAndConsume(token, 'run_acp_agent_cli', args)
+        const flags = cli === 'codex'
+          ? ['exec', '--sandbox', 'read-only', '--ignore-user-config', '--ignore-rules', '--ephemeral', '--skip-git-repo-check', '-c', 'approval_policy="never"', '-']
+          : ['-p', '--bare', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', '--permission-mode', 'dontAsk', '--tools', 'Read,Glob,Grep']
+        const { stdout } = await exec(cli, flags, { input: prompt, timeout: 60_000 })
+        return { cli, output: stdout.trim() }
+      },
+    })
+  }
+  const script = join(home, '.agents/skills/pnp-todo/scripts/pnp.py')
+  if ((await stat(script).catch(() => null))?.isFile()) {
+    capabilities.push('pnp')
+    const categories = ['研究', '学习', '生活', '其他']
+    tools.push({ name: 'pnp_list', description: '查询待办与截止日期。', inputSchema: { type: 'object', properties: {} },
+      async run() { return JSON.parse((await exec('python3', [script, 'list', '--json'])).stdout) },
+    }, { name: 'pnp_add', description: '经确认后创建待办。',
+      inputSchema: { type: 'object', required: ['title', 'due', 'category'], properties: {
+        title: { type: 'string' }, due: { type: 'string', format: 'date' }, category: { type: 'string', enum: categories },
+        note: { type: 'string' }, token: { type: 'string' },
+      } },
+      async run({ title, due, category, note = '', token } = {}) {
+        if (typeof title !== 'string' || !title.trim() || typeof note !== 'string' || !categories.includes(category)) {
+          throw new Error('待办标题、分类或备注无效。')
+        }
+        if (typeof due !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(due) || !Number.isFinite(Date.parse(due))
+          || new Date(due).toISOString().slice(0, 10) !== due) throw new Error('截止日期无效。')
+        const args = { title: title.trim(), due, category, note }
+        if (!token) return store.issue('pnp_add', args, `新增待办 ${args.title}（${due}，${category}）${note}`)
+        store.verifyAndConsume(token, 'pnp_add', args)
+        const flags = [`--title=${args.title}`, `--due=${due}`, `--category=${category}`]
+        if (note) flags.push(`--note=${note}`)
+        const { stdout } = await exec('python3', [script, 'add', ...flags])
+        return { added: true, output: stdout.trim() }
+      },
+    })
+  }
+  return { tools, capabilities }
 }

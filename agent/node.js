@@ -7,7 +7,7 @@
 // 用法：
 //   AGENT_PASSWORD=... node agent/node.js --server http://100.117.132.92:8080 --user Alice --name lab-omen --share ~/shared
 
-import { arch, freemem, hostname, loadavg, platform, release, totalmem } from 'node:os'
+import { arch, freemem, homedir, hostname, loadavg, platform, release, totalmem } from 'node:os'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -15,7 +15,59 @@ import { createChatClient } from '../shared/chat-client.js'
 import { joinOverlay, RELAY_PATH } from '../shared/overlay/websocket.js'
 import { defaultTools } from './tools.js'
 
-const DEFAULT_HEARTBEAT_MS = 15_000
+const DEFAULT_HEARTBEAT_MS = 20_000
+
+export function heartbeatPolicy({ initial, heartbeatMs, maxHeartbeatMs, now = Date.now, random = Math.random }) {
+  let baseline = initial
+  let interval = heartbeatMs
+  const jitter = () => interval * (0.8 + random() * 0.4)
+  let due = now() + jitter()
+  function changed(metrics) {
+    const load = m => Array.isArray(m.load) ? m.load[0] : m.load
+    return [[load(metrics), load(baseline), 0.25], [metrics.memUsedPct, baseline.memUsedPct, 3],
+      [metrics.gpuUtil, baseline.gpuUtil, 5]].some(([a, b, threshold]) =>
+      (a == null) !== (b == null) || Math.abs(a - b) >= threshold) || metrics.activeJobs !== baseline.activeJobs
+  }
+  return {
+    changed,
+    shouldSend(metrics) { return changed(metrics) || now() >= due },
+    nextDelay() { return Math.min(heartbeatMs, Math.max(1, due - now())) },
+    sent(metrics, active) {
+      baseline = metrics
+      interval = active || metrics.activeJobs > 0 ? heartbeatMs : Math.min(maxHeartbeatMs, interval * 2)
+      due = now() + jitter()
+    },
+  }
+}
+
+export function reconnectDelay(attempt, random = Math.random) {
+  return Math.floor(random() * Math.min(60_000, 2000 * 2 ** Math.min(attempt, 5)))
+}
+
+export async function maintainConnection(connect, log) {
+  let attempt = 0
+  for (;;) {
+    let agent
+    const shutdown = () => void agent.close().finally(() => process.exit(0))
+    try {
+      agent = await connect()
+      const connected = Date.now()
+      process.once('SIGINT', shutdown)
+      process.once('SIGTERM', shutdown)
+      log(`连接已断开（${await agent.closed}）。`)
+      if (Date.now() - connected >= 60_000) attempt = 0
+    } catch (error) {
+      log(`接入失败：${error.message}`)
+    } finally {
+      process.off('SIGINT', shutdown)
+      process.off('SIGTERM', shutdown)
+      agent?.node.close()
+    }
+    const delay = reconnectDelay(attempt++)
+    log(`${delay} 毫秒后重试。`)
+    await new Promise(resolve => setTimeout(resolve, delay))
+  }
+}
 
 export function collectDefaultMetrics() {
   const total = totalmem()
@@ -47,9 +99,15 @@ export async function startAgentNode({
   capabilities = [],
   meta,
   heartbeatMs = DEFAULT_HEARTBEAT_MS,
+  maxHeartbeatMs = Math.max(120_000, heartbeatMs),
+  mode = meta?.mode ?? 'always-on',
   getMetrics = collectDefaultMetrics,
   log = () => {},
 }) {
+  if (!['always-on', 'on-demand'].includes(mode) || !Number.isFinite(heartbeatMs) || heartbeatMs < 0
+    || !Number.isFinite(maxHeartbeatMs) || maxHeartbeatMs < heartbeatMs || maxHeartbeatMs > 300_000) {
+    throw new Error('节点模式或心跳周期无效。')
+  }
   module ??= await WebAssembly.compileStreaming(fetch(new URL('/rustack.wasm', server)))
   const relay = new URL(RELAY_PATH, server)
   relay.protocol = relay.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -59,11 +117,44 @@ export async function startAgentNode({
   let heartbeatTimer = null
   const done = Promise.withResolvers()
 
+  let policy
+  let ticking = null
+  let forced = false
+  let activeJobs = 0
+  const sample = async () => {
+    const metrics = typeof getMetrics === 'function' ? await getMetrics() : {}
+    return { ...metrics, activeJobs: Math.max(activeJobs, metrics.activeJobs ?? 0) }
+  }
   function stopHeartbeat() {
-    if (heartbeatTimer) {
-      clearInterval(heartbeatTimer)
-      heartbeatTimer = null
-    }
+    clearTimeout(heartbeatTimer)
+    heartbeatTimer = null
+  }
+  function tick(force = false) {
+    if (closed || !policy || !heartbeatMs) return
+    forced ||= force
+    if (ticking) return
+    stopHeartbeat()
+    ticking = (async () => {
+      let failed = false
+      try {
+        const metrics = await sample()
+        if (closed) return
+        const active = forced || policy.changed(metrics)
+        forced = false
+        if (active || policy.shouldSend(metrics)) {
+          const reply = await client.request('node:heartbeat', { metrics })
+          if (reply.ok) policy.sent(metrics, active)
+          else failed = true
+        }
+      } catch { failed = true }
+      finally {
+        ticking = null
+        if (!closed) {
+          heartbeatTimer = setTimeout(tick, forced && !failed ? 0 : failed ? heartbeatMs : policy.nextDelay())
+          heartbeatTimer.unref?.()
+        }
+      }
+    })()
   }
 
   const client = createChatClient({
@@ -72,10 +163,14 @@ export async function startAgentNode({
     async onEvent(event) {
       if (event.type === 'disconnected') {
         stopHeartbeat()
-        if (!closed) done.resolve('disconnected')
+        closed = true
+        done.resolve('disconnected')
         return
       }
       if (event.type !== 'node:call') return
+      if (closed) return
+      activeJobs++
+      tick(true)
       const started = performance.now()
       let reply
       try {
@@ -85,13 +180,15 @@ export async function startAgentNode({
       } catch (error) {
         reply = { callId: event.callId, ok: false, error: error.message }
       }
-      log(`${event.tool} ${JSON.stringify(event.arguments ?? {})} → ${reply.ok ? 'ok' : reply.error} ${(performance.now() - started).toFixed(0)}ms`)
+      activeJobs--
+      if (closed) return
+      log(`${event.tool} → ${reply.ok ? 'ok' : reply.error} ${(performance.now() - started).toFixed(0)}ms`)
       await client.request('node:result', reply)
     },
   })
 
-  const effectiveMeta = { ...collectDefaultMeta(), ...(meta ?? {}) }
-  const initialMetrics = typeof getMetrics === 'function' ? await Promise.resolve(getMetrics()).catch(() => ({})) : {}
+  const effectiveMeta = { ...collectDefaultMeta(), ...(meta ?? {}), protocol: 'mcp+acp/1.0', mode }
+  const initialMetrics = await sample().catch(() => ({}))
 
   const response = await client.request('node:attach', {
     name: user,
@@ -101,8 +198,8 @@ export async function startAgentNode({
       capabilities: Array.isArray(capabilities) ? capabilities : [],
       meta: effectiveMeta,
       metrics: initialMetrics,
-      heartbeatIntervalMs: heartbeatMs,
-      tools: tools.map(({ name: toolName, description, inputSchema }) => ({ name: toolName, description, inputSchema })),
+      heartbeatIntervalMs: heartbeatMs, maxHeartbeatMs, mode,
+      tools: tools.map(({ name: toolName, description, inputSchema, annotations }) => ({ name: toolName, description, inputSchema, annotations })),
     },
   })
   if (!response.ok) {
@@ -110,16 +207,9 @@ export async function startAgentNode({
     throw new Error(response.message)
   }
 
-  if (typeof heartbeatMs === 'number' && heartbeatMs > 0) {
-    heartbeatTimer = setInterval(async () => {
-      if (closed) return
-      try {
-        const metrics = typeof getMetrics === 'function' ? await Promise.resolve(getMetrics()) : {}
-        await client.request('node:heartbeat', { metrics })
-      } catch {
-        // 心跳失败（如服务端未启用 agentOsFeature 或连接正在断开）忽略，由 disconnect 处理重连。
-      }
-    }, heartbeatMs)
+  policy = heartbeatPolicy({ initial: initialMetrics, heartbeatMs, maxHeartbeatMs })
+  if (heartbeatMs && !closed) {
+    heartbeatTimer = setTimeout(tick, policy.nextDelay())
     heartbeatTimer.unref?.()
   }
 
@@ -129,13 +219,17 @@ export async function startAgentNode({
     info: response.result,
     closed: done.promise,
     async sendHeartbeat(extra = {}) {
-      const metrics = typeof getMetrics === 'function' ? await Promise.resolve(getMetrics()) : {}
-      return client.request('node:heartbeat', { metrics, ...extra })
+      const payload = { metrics: await sample(), ...extra }
+      const reply = await client.request('node:heartbeat', payload)
+      if (reply.ok) policy.sent(payload.metrics, true)
+      return reply
     },
     async close() {
       closed = true
       stopHeartbeat()
+      if (mode === 'on-demand' && client.connection) await client.request('node:detach', { keepDormant: true })
       await client.disconnect()
+      done.resolve('closed')
       node.close()
     },
   }
@@ -147,6 +241,7 @@ async function main() {
       server: { type: 'string', default: process.env.AGENT_SERVER ?? 'http://127.0.0.1:8080' },
       user: { type: 'string', default: process.env.AGENT_USER },
       name: { type: 'string', default: process.env.AGENT_NAME },
+      mode: { type: 'string', default: process.env.AGENT_MODE ?? 'always-on' },
       share: { type: 'string', default: process.env.AGENT_SHARE ?? resolve(homedir(), 'agent-share') },
     },
   })
@@ -159,19 +254,12 @@ async function main() {
   const tools = await defaultTools(values.share)
   const log = (line) => console.log(`[${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] ${line}`)
   let module
-  for (;;) {
-    try {
-      module ??= await WebAssembly.compileStreaming(fetch(new URL('/rustack.wasm', values.server)))
-      const agent = await startAgentNode({ ...values, password, module, tools, log })
-      log(`节点 ${values.name} 已接入：覆盖网络地址 ${agent.lease.ip}，所有者 ${values.user}，工具 ${tools.map((tool) => tool.name).join('、')}，共享目录 ${values.share}`)
-      process.once('SIGINT', () => void agent.close().then(() => process.exit(0)))
-      log(`连接已断开（${await agent.closed}），3 秒后重新接入。`)
-      agent.node.close()
-    } catch (error) {
-      log(`接入失败：${error.message}，3 秒后重试。`)
-    }
-    await new Promise((resolve) => setTimeout(resolve, 3000))
-  }
+  await maintainConnection(async () => {
+    module ??= await WebAssembly.compileStreaming(fetch(new URL('/rustack.wasm', values.server)))
+    const agent = await startAgentNode({ ...values, password, module, tools, log })
+    log(`节点 ${values.name} 已接入，覆盖网络地址 ${agent.lease.ip}。`)
+    return agent
+  }, log)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

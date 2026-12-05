@@ -16,7 +16,7 @@ import { arch, hostname, platform, release } from 'node:os'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
-import { collectDefaultMetrics, startAgentNode } from '../node.js'
+import { collectDefaultMetrics, maintainConnection, startAgentNode } from '../node.js'
 import { createOpsTools, DEFAULT_ALLOWLIST_PATH } from '../ops/tools.js'
 import { autoDiscoverTools } from './tools.js'
 
@@ -84,7 +84,9 @@ export async function startEcosystemAgentNode({
   opsOptions = {},
   extraCapabilities = [],
   meta,
-  heartbeatMs = 15_000,
+  heartbeatMs,
+  maxHeartbeatMs,
+  mode,
   discoverOptions = {},
   log = () => {},
 }) {
@@ -113,7 +115,7 @@ export async function startEcosystemAgentNode({
     tools,
     capabilities: [...capabilities],
     meta: mergedMeta,
-    heartbeatMs,
+    heartbeatMs, maxHeartbeatMs, mode,
     getMetrics: probeLiveMetrics,
     log,
   })
@@ -125,6 +127,7 @@ async function main() {
       server: { type: 'string', default: process.env.AGENT_SERVER ?? 'http://127.0.0.1:8080' },
       user: { type: 'string', default: process.env.AGENT_USER },
       name: { type: 'string', default: process.env.AGENT_NAME ?? hostname() },
+      mode: { type: 'string', default: process.env.AGENT_MODE ?? 'always-on' },
       role: { type: 'string', default: process.env.AGENT_ROLE ?? 'ecosystem' },
       region: { type: 'string', default: process.env.AGENT_REGION ?? '' },
       'with-ops': { type: 'boolean', default: process.env.AGENT_WITH_OPS === '1' },
@@ -144,35 +147,27 @@ async function main() {
 
   const log = (line) => console.log(`[${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] [ecosystem] ${line}`)
   let module
-  for (;;) {
-    try {
-      module ??= await WebAssembly.compileStreaming(fetch(new URL('/rustack.wasm', values.server)))
-      const agent = await startEcosystemAgentNode({
-        server: values.server,
-        module,
-        user: values.user,
-        password,
-        name: values.name,
-        role: values.role,
-        region: values.region || null,
-        withOps: values['with-ops'],
-        opsOptions: { allowlistPath: values.allowlist },
-        discoverOptions: values['enable-slurm'] ? { enableSlurm: true } : {},
-        log,
-      })
-      log(
-        `自发现节点 ${values.name} 已接入：覆盖网络地址 ${agent.lease.ip}，能力 [${agent.info.capabilities.join(', ')}]，工具 ${agent.info.tools.length} 个`,
-      )
-      const shutdown = () => void agent.close().then(() => process.exit(0))
-      process.once('SIGINT', shutdown)
-      process.once('SIGTERM', shutdown)
-      log(`连接已断开（${await agent.closed}），3 秒后重新接入。`)
-      agent.node.close()
-    } catch (error) {
-      log(`接入失败：${error.message}，3 秒后重试。`)
-    }
-    await new Promise((r) => setTimeout(r, 3000))
-  }
+  await maintainConnection(async () => {
+    module ??= await WebAssembly.compileStreaming(fetch(new URL('/rustack.wasm', values.server)))
+    const agent = await startEcosystemAgentNode({
+      server: values.server,
+      module,
+      user: values.user,
+      password,
+      name: values.name,
+      role: values.role,
+      mode: values.mode,
+      region: values.region || null,
+      withOps: values['with-ops'],
+      opsOptions: { allowlistPath: values.allowlist },
+      discoverOptions: values['enable-slurm'] ? { enableSlurm: true } : {},
+      log,
+    })
+    log(
+      `自发现节点 ${values.name} 已接入：覆盖网络地址 ${agent.lease.ip}，能力 [${agent.info.capabilities.join(', ')}]，工具 ${agent.info.tools.length} 个`,
+    )
+    return agent
+  }, log)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

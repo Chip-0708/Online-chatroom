@@ -5,18 +5,74 @@
 //   - agentos:nodes（登录鉴权，返回当前用户名下节点详情含 capabilities/meta/metrics/status/tools 及能力矩阵）
 //   - agentos:invoke（登录鉴权，严格校验只能调用当前用户自己名下节点的工具，支持 node 或 capability 路由，返回耗时与结果）
 
+import { randomUUID } from 'node:crypto'
+
 export function agentOsFeature(ctx) {
   const { agentNodes, ChatError } = ctx
 
   return {
     name: 'agent-os',
-    publicRequests: ['node:heartbeat'],
+    publicRequests: ['node:heartbeat', 'node:detach'],
     requests: {
       'node:heartbeat'(session, payload = {}) {
         if (!agentNodes.isNode(session)) {
           throw new ChatError('NOT_A_NODE', '当前连接不是 Agent 节点。')
         }
         return agentNodes.heartbeat(session, payload)
+      },
+
+      'node:detach'(session, payload = {}) {
+        if (!agentNodes.isNode(session)) throw new ChatError('NOT_A_NODE', '当前连接不是 Agent 节点。')
+        agentNodes.detach(session, { keepDormant: payload.keepDormant === true })
+        return { detached: true }
+      },
+
+      'agentos:register_dormant'(session, spec) {
+        return agentNodes.registerDormant(session.user.id, spec)
+      },
+
+      'agentos:acp_manifest'(session) {
+        const ownerId = session.user.id
+        const nodes = agentNodes.list(ownerId)
+        return {
+          protocolVersion: 'acp/0.1', agent: { name: 'Agent OS' }, nodes,
+          capabilities: agentNodes.listCapabilities(ownerId),
+          tools: nodes.flatMap(node => node.tools.map(tool => ({ ...tool, node: node.name }))),
+          routingPolicy: 'ewma-latency+circuit-breaker+singleflight',
+        }
+      },
+
+      async 'agentos:acp_task'(session, payload = {}) {
+        const ownerId = session.user.id
+        const taskId = randomUUID()
+        const started = performance.now()
+        const latency = () => Math.round(performance.now() - started)
+        let node = null
+        try {
+          const { task, node: target, capability, arguments: args = {}, timeoutMs } = payload
+          if (typeof task !== 'string' || !task.trim()) throw new ChatError('INVALID_ARGUMENTS', 'task 须为非空字符串。')
+          let pool = capability ? agentNodes.findByCapability(ownerId, capability) : agentNodes.list(ownerId)
+          if (target) pool = pool.filter(n => n.name === target || n.id === target)
+          if (!pool.length) throw new ChatError('NODE_NOT_FOUND', '找不到匹配的节点。')
+          const names = new Set(pool.flatMap(n => n.tools.map(t => t.name)))
+          const tool = payload.tool ?? (names.has(task.trim()) ? task.trim() : names.size === 1 ? [...names][0] : null)
+          if (!tool) throw new ChatError('INVALID_ARGUMENTS', '请指定要执行的工具。')
+          pool = pool.filter(n => n.tools.some(t => t.name === tool))
+          if (!pool.length) throw new ChatError('TOOL_NOT_FOUND', `找不到工具 ${tool}。`)
+          if (!target && !capability && pool.length > 1) throw new ChatError('INVALID_ARGUMENTS', '请指定节点或能力标签。')
+          let result
+          if (target || !capability) {
+            node = pool[0].name
+            result = await agentNodes.callDetailed(ownerId, node, tool, args, { timeoutMs })
+          } else {
+            result = await agentNodes.callByCapability(ownerId, capability, tool, args, { timeoutMs })
+          }
+          return { taskId, status: result.result?.needs_confirmation ? 'needs_confirmation' : 'completed',
+            node: result.node, latencyMs: latency(), cached: result.cached, output: result.result }
+        } catch (error) {
+          return { taskId, status: 'failed', node: error.node ?? node, latencyMs: latency(), cached: false,
+            output: { code: error.code ?? 'TASK_FAILED', message: error.message } }
+        }
       },
 
       'agentos:nodes'(session, payload = {}) {
