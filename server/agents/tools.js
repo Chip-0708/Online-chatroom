@@ -60,19 +60,34 @@ export const TOOL_SCHEMAS = {
       parameters: { type: 'object', properties: {} },
     },
   },
+  discover_nodes: {
+    type: 'function',
+    function: {
+      name: 'discover_nodes',
+      description: '按能力标签（capability，如 ops、tailscale、github、hf、alphaxiv、slurm、gpu、dit、vla、research）或关键词自发现请求者名下的分布式 Agent 节点、健康指标与能力矩阵。',
+      parameters: {
+        type: 'object',
+        properties: {
+          capability: { type: 'string', description: '按能力标签精确筛选，例如 slurm、tailscale、github、hf、ops' },
+          query: { type: 'string', description: '按节点名、能力、元数据或工具名关键词模糊筛选' },
+        },
+      },
+    },
+  },
   call_node_tool: {
     type: 'function',
     function: {
       name: 'call_node_tool',
-      description: '调用请求者名下某个 Agent 节点上的工具，并返回节点的执行结果。只能调用 list_nodes 中列出的节点和工具。',
+      description: '调用请求者名下 Agent 节点上的工具并返回结果。既可传 node 指定精确节点名，也可传 capability 自动路由到匹配的最健康节点。',
       parameters: {
         type: 'object',
         properties: {
-          node: { type: 'string', description: '节点名' },
+          node: { type: 'string', description: '精确节点名（与 capability 至少提供一个）' },
+          capability: { type: 'string', description: '按能力标签自动路由到最健康的匹配节点（未提供 node 时生效）' },
           tool: { type: 'string', description: '工具名' },
           arguments: { type: 'object', description: '按该工具 inputSchema 填写的参数' },
         },
-        required: ['node', 'tool'],
+        required: ['tool'],
       },
     },
   },
@@ -179,14 +194,68 @@ export function createToolRegistry(context, state) {
 
     list_nodes() {
       const nodes = agentNodes?.list(requester.id) ?? []
-      return { owner: requester.name, nodes: nodes.map(({ name, ip, tools }) => ({ name, ip, tools })) }
+      return {
+        owner: requester.name,
+        nodes: nodes.map(({ name, ip, status, capabilities, meta, lastSeen, metrics, tools }) => ({
+          name,
+          ip,
+          status,
+          capabilities,
+          meta,
+          lastSeen,
+          metrics,
+          tools,
+        })),
+      }
     },
 
-    async call_node_tool({ node, tool, arguments: args = {} } = {}) {
+    discover_nodes({ capability, query } = {}) {
+      if (!agentNodes) {
+        return { owner: requester.name, capabilities: [], nodes: [] }
+      }
+      let matched = typeof capability === 'string' && capability.trim()
+        ? agentNodes.findByCapability(requester.id, capability)
+        : agentNodes.list(requester.id)
+
+      if (typeof query === 'string' && query.trim()) {
+        const needle = query.trim().toLowerCase()
+        matched = matched.filter((node) => {
+          if (node.name.toLowerCase().includes(needle)) return true
+          if (node.capabilities?.some((cap) => cap.includes(needle))) return true
+          if (node.tools?.some((tool) => tool.name.toLowerCase().includes(needle) || tool.description?.toLowerCase().includes(needle))) return true
+          if (node.meta && JSON.stringify(node.meta).toLowerCase().includes(needle)) return true
+          return false
+        })
+      }
+
+      return {
+        owner: requester.name,
+        capabilities: agentNodes.listCapabilities(requester.id),
+        nodes: matched.map(({ name, ip, status, capabilities, meta, lastSeen, metrics, tools }) => ({
+          name,
+          ip,
+          status,
+          capabilities,
+          meta,
+          lastSeen,
+          metrics,
+          tools: tools.map(({ name: toolName, description, inputSchema }) => ({ name: toolName, description, inputSchema })),
+        })),
+      }
+    },
+
+    async call_node_tool({ node, capability, tool, arguments: args = {} } = {}) {
       if (!agentNodes) throw new Error('服务端未启用 Agent 节点。')
-      if (typeof node !== 'string' || typeof tool !== 'string') throw new Error('node 与 tool 须为字符串。')
-      const result = await agentNodes.call(requester.id, node, tool, args ?? {}, { signal: context.controller.signal })
-      return { node, tool, result }
+      if (typeof tool !== 'string' || !tool.trim()) throw new Error('tool 须为非空字符串。')
+      if (typeof node === 'string' && node.trim()) {
+        const result = await agentNodes.call(requester.id, node.trim(), tool.trim(), args ?? {}, { signal: context.controller.signal })
+        return { node: node.trim(), tool: tool.trim(), result }
+      }
+      if (typeof capability === 'string' && capability.trim()) {
+        const routed = await agentNodes.callByCapability(requester.id, capability.trim(), tool.trim(), args ?? {}, { signal: context.controller.signal })
+        return { node: routed.node, capability: capability.trim().toLowerCase(), tool: tool.trim(), result: routed.result }
+      }
+      throw new Error('须提供 node（节点名）或 capability（能力标签）。')
     },
 
     post_message({ text } = {}) {

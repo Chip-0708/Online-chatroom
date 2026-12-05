@@ -276,7 +276,7 @@ test('云端模型：执行多次工具调用，参数错误记录为失败，�
     ['post_message', 'ok', 'server'],
   ])
   assert.equal(requests.length, 3)
-  assert.deepEqual(requests[0].tools.map((tool) => tool.function.name), ['read_chat_history', 'create_todo', 'list_todos', 'list_nodes', 'call_node_tool', 'post_message'])
+  assert.deepEqual(requests[0].tools.map((tool) => tool.function.name), ['read_chat_history', 'create_todo', 'list_todos', 'list_nodes', 'discover_nodes', 'call_node_tool', 'post_message'])
   assert.match(requests[0].messages[0].content, /若叶睦/)
   const toolMessages = requests[2].messages.filter((message) => message.role === 'tool')
   assert.deepEqual(toolMessages.map((message) => message.tool_call_id), ['a', 'b', 'c'])
