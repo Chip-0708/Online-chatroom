@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { ChatError } from './chat-error.js'
 
 const definitions = [
-  { id: 'deepseek', name: 'DeepSeek', url: 'https://api.deepseek.com/chat/completions', keys: ['DEEPSEEK_API_KEY'], modelKey: 'DEEPSEEK_MODEL', model: 'deepseek-flash' },
+  { id: 'deepseek', name: 'DeepSeek', url: 'https://api.deepseek.com/chat/completions', keys: ['DS-KEY', 'DS-key', 'DEEPSEEK_API_KEY'], modelKey: 'DEEPSEEK_MODEL', model: 'deepseek-flash' },
   { id: 'glm', name: 'GLM（智谱）', url: 'https://open.bigmodel.cn/api/paas/v4/chat/completions', keys: ['GLM_API_KEY', 'ZHIPU_API_KEY'], modelKey: 'GLM_MODEL', model: 'glm-4.7' },
   { id: 'doubao', name: '豆包（火山方舟）', url: 'https://ark.cn-beijing.volces.com/api/v3/chat/completions', keys: ['ARK_API_KEY', 'DOUBAO_API_KEY'], modelKey: 'DOUBAO_MODEL', model: 'doubao-seed-2-0-lite-260428' },
 ]

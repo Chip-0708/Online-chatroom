@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { makeTeam, MAX_EXPERTS, MIN_EXPERTS } from '../shared/ai.js'
+import { AI_CONTEXT_TURNS, makeTeam, MAX_EXPERTS, MIN_EXPERTS } from '../shared/ai.js'
 import AiNode from './AiNode.vue'
 import AiProfile from './AiProfile.vue'
 
@@ -23,11 +23,12 @@ const summary = ref(null)
 const busy = ref(false)
 const stopping = ref(false)
 const error = ref('')
-const follows = ref(null)
+const newTopic = ref(false)
 const current = computed(() => rounds.value.find((round) => round.id === currentId.value))
 const running = computed(() => rounds.value.find((round) => round.status === 'running'))
 const summaryReady = computed(() => current.value?.nodes.at(-1)?.status === 'done')
 const latest = computed(() => rounds.value.findLast((round) => round.status === 'done'))
+const contextTurns = computed(() => latest.value && !newTopic.value ? Math.min(latest.value.contextCount + 1, AI_CONTEXT_TURNS) : 0)
 const realProviders = computed(() => props.providers.filter((provider) => provider.available && !provider.demo))
 const storageKey = computed(() => `tcp-chat:ai-team:${props.userId}`)
 const statusNames = { running: '进行中', done: '已完成', error: '有错误', cancelled: '已停止' }
@@ -75,6 +76,10 @@ function addExpert() {
   experts.push({ name: `专家 ${number}`, role: '补充分析', personality: '', bio: '', provider: editing.value.host.provider })
 }
 
+function useHostModel() {
+  for (const profile of editing.value.experts) profile.provider = editing.value.host.provider
+}
+
 function saveTeam() {
   const profiles = [editing.value.host, ...editing.value.experts]
   const names = profiles.map((profile) => profile.name.trim().toLowerCase())
@@ -97,7 +102,8 @@ function saveTeam() {
 
 function receive(event) {
   if (!event.nodeId && event.status === 'running') {
-    rounds.value.push({ id: event.runId, status: event.status, question: event.question, nodes: event.nodes, previousRunId: event.previousRunId })
+    rounds.value.push({ id: event.runId, status: event.status, question: event.question, nodes: event.nodes,
+      previousRunId: event.previousRunId, contextCount: event.contextCount ?? Number(Boolean(event.previousRunId)) })
     if (rounds.value.length > 20) rounds.value.shift()
     currentId.value = event.runId
     return
@@ -110,6 +116,7 @@ function receive(event) {
     return
   }
   round.status = event.status
+  if (event.status === 'done') newTopic.value = false
   if (event.status === 'cancelled' || event.status === 'error') {
     for (const node of round.nodes) {
       if (node.status === 'running' || node.status === 'pending') node.status = 'cancelled'
@@ -127,12 +134,10 @@ async function start() {
   error.value = ''
   try {
     const configuration = JSON.parse(JSON.stringify(team.value))
-    const response = await window.chat.startAi({ question: text, previousRunId: follows.value, ...configuration })
+    const previousRunId = newTopic.value ? null : (latest.value?.id ?? null)
+    const response = await window.chat.startAi({ question: text, previousRunId, ...configuration })
     if (!response.ok) error.value = response.message
-    else {
-      if (question.value.trim() === text) question.value = ''
-      follows.value = null
-    }
+    else if (question.value.trim() === text) question.value = ''
   } catch {
     error.value = '无法启动协作，请重试。'
   } finally {
@@ -153,8 +158,8 @@ async function stop() {
   }
 }
 
-async function followUp() {
-  follows.value = latest.value.id
+async function toggleTopic() {
+  newTopic.value = !newTopic.value
   await nextTick()
   composer.value?.focus()
 }
@@ -197,7 +202,7 @@ function composerKey(event) {
         <div v-if="!current" class="ai-empty">
           <div class="ai-empty-icon" aria-hidden="true">✳</div>
           <h2>让多个 AI 一起解题</h2>
-          <p>主持人拆解任务，专家从各自角度并行回答，最后汇总。</p>
+          <p>成员先各自给建议，再互相补充，最后由主持人收个尾。</p>
           <button type="button" class="ai-example" @click="question = '我们有四名组员、两周时间，请为计算机网络课程的多人聊天室设计任务分工、依赖和验收计划。'; composer?.focus()">
             为四人课程小组制定分工
           </button>
@@ -214,40 +219,45 @@ function composerKey(event) {
             </label>
           </div>
           <div class="ai-question">
-            <div class="ai-question-meta"><strong>{{ current.previousRunId ? '追问' : '你的问题' }}</strong>
+            <div class="ai-question-meta"><strong>{{ current.contextCount ? '你 · 继续讨论' : '你' }}</strong>
               <button v-if="summaryReady" type="button" class="ai-text-button ai-summary-link" @click="goToSummary">查看汇总 ↓</button>
               <span class="ai-badge" :data-status="current.status" role="status">{{ statusNames[current.status] }}</span>
             </div>
             <p>{{ current.question }}</p>
           </div>
 
-          <div class="ai-tree" aria-label="发言树：分工、并行发言、汇总">
+          <div class="ai-tree" aria-label="发言树：分工、独立发言、交叉评审、结论">
             <div class="ai-stage-title">主持分工</div>
             <AiNode v-if="current.nodes[0]" :node="current.nodes[0]" :providers="providers" />
             <div class="ai-branches">
-              <div class="ai-stage-title">并行发言</div>
+              <div class="ai-stage-title">独立发言</div>
               <div class="ai-branch-list">
                 <AiNode v-for="node in current.nodes.filter((item) => item.stage === 'expert')" :key="node.id"
                   :node="node" :providers="providers" />
               </div>
             </div>
+            <div v-if="current.nodes.some((item) => item.stage === 'review')" class="ai-branches">
+              <div class="ai-stage-title">交叉评审</div>
+              <div class="ai-branch-list">
+                <AiNode v-for="node in current.nodes.filter((item) => item.stage === 'review')" :key="node.id"
+                  :node="node" :providers="providers" />
+              </div>
+            </div>
             <section ref="summary" class="ai-summary" tabindex="-1" aria-label="汇总结果">
-              <div class="ai-stage-title ai-merge">汇总各分支</div>
+              <div class="ai-stage-title ai-merge">结论</div>
               <AiNode v-if="current.nodes.at(-1)" :node="current.nodes.at(-1)" :providers="providers" />
             </section>
           </div>
 
-          <button v-if="latest?.id === current.id && !running" class="ai-secondary-button ai-follow-button"
-            type="button" @click="followUp">继续追问</button>
         </div>
       </template>
     </div>
 
     <form class="ai-composer" @submit.prevent="start">
       <p v-if="error" role="alert" class="ai-inline-error">{{ error }}</p>
-      <div v-if="follows" class="ai-follow-label">
-        接续上一轮结论
-        <button type="button" class="ai-text-button" @click="follows = null">取消追问</button>
+      <div v-if="latest && !running" class="ai-follow-label">
+        <span>{{ contextTurns ? '继续当前话题 · 参考最近 ' + contextTurns + ' 轮记录' : '新话题' }}</span>
+        <button type="button" class="ai-text-button" @click="toggleTopic">{{ newTopic ? '继续原话题' : '另起话题' }}</button>
       </div>
       <div class="ai-input-shell">
         <textarea ref="composer" v-model="question" rows="2" maxlength="2000" aria-label="向 AI 提问"
@@ -272,7 +282,8 @@ function composerKey(event) {
             :providers="providers" :heading="'专家 ' + (index + 1)" :removable="editing.experts.length > MIN_EXPERTS"
             @remove="editing.experts.splice(index, 1)" />
           <button type="button" class="ai-secondary-button" :disabled="editing.experts.length >= MAX_EXPERTS" @click="addExpert">＋ 添加专家</button>
-          <p class="ai-settings-note">每轮需要 2–5 位专家。云端模型会收到本轮问题和该角色所需的协作上下文。</p>
+          <button type="button" class="ai-secondary-button use-host-model" @click="useHostModel">全部使用主持人模型</button>
+          <p class="ai-settings-note">每位成员可选同一个模型并设定独立的角色。云端模型会收到本轮所用的协作记录。</p>
         </div>
         <footer class="ai-settings-footer">
           <p v-if="editorError" class="ai-inline-error" role="alert">{{ editorError }}</p>
@@ -283,3 +294,12 @@ function composerKey(event) {
     </dialog>
   </section>
 </template>
+
+<style scoped>
+.ai-branch-list { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.ai-branches { margin: 8px 0; }
+.ai-stage-title { margin-bottom: 3px; }
+.ai-question { padding: 10px 12px; }
+.ai-follow-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.use-host-model { margin-left: 6px; }
+</style>

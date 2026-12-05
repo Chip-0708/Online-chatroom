@@ -1,6 +1,8 @@
 export const AI_CONVERSATION = 'room:ai'
 export const MIN_EXPERTS = 2
 export const MAX_EXPERTS = 5
+export const AI_CONTEXT_TURNS = 4
+export const AI_REPLY_LIMITS = { assignment: 28, opinion: 100, review: 72, summary: 190 }
 export const ASSISTANT_BUBBLE_MS = 18_000
 
 export const SOCIAL_ASSISTANTS = {

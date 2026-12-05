@@ -227,10 +227,12 @@ test('AI 分工完成后并行发言，允许部分失败并带上下文继续�
   const { runId } = result.result
   const matches = (event) => event.type === 'ai:round' && event.runId === runId
   const initial = await owner.waitFor((event) => matches(event) && event.nodes)
-  assert.deepEqual(initial.nodes.map(({ stage }) => stage), ['plan', 'expert', 'expert', 'summary'])
-  const [plan, first, second, summary] = initial.nodes
+  assert.deepEqual(initial.nodes.map(({ stage }) => stage), ['plan', 'expert', 'expert', 'review', 'review', 'summary'])
+  const [plan, first, second, firstReview, secondReview, summary] = initial.nodes
   assert.deepEqual(first.dependsOn, [plan.id])
-  assert.deepEqual(summary.dependsOn, [first.id, second.id])
+  assert.equal(firstReview.parentId, first.id)
+  assert.deepEqual(firstReview.dependsOn, [first.id, second.id])
+  assert.deepEqual(summary.dependsOn, [firstReview.id, secondReview.id])
   await owner.waitFor((event) => matches(event) && event.nodeId === second.id && event.status === 'running')
   assert.deepEqual(expertStarted.map(({ assignment }) => assignment), ['接口契约', '验收计划'])
   assert.equal(summaries.length, 0)
@@ -239,13 +241,16 @@ test('AI 分工完成后并行发言，允许部分失败并带上下文继续�
   pendingExperts.resolve()
   await owner.waitFor((event) => matches(event) && event.nodeId === second.id && event.status === 'error')
   await owner.waitFor((event) => matches(event) && !event.nodeId && event.status === 'done')
+  assert.ok(owner.events.some((event) => matches(event) && event.nodeId === firstReview.id && event.status === 'skipped'))
   assert.equal(summaries[0].opinions[1].unavailable, true)
+  assert.deepEqual(summaries[0].reviews, [])
   assert.equal(peer.events.some(matches), false)
   assert.equal((await peer.request('ai:start', { ...payload, previousRunId: runId })).code, 'INVALID_ROUND')
   const follow = await owner.request('ai:start', { ...payload, question: '如果只剩三天？', previousRunId: runId })
   assert.equal(follow.ok, true)
   await owner.waitFor((event) => event.runId === follow.result.runId && !event.nodeId && event.status === 'done')
-  assert.deepEqual(summaries[1].context, { question: payload.question, answer: '汇总：先确认接口契约，再实现。' })
+  assert.deepEqual(summaries[1].context, [{ question: payload.question, answer: '汇总：先确认接口契约，再实现。',
+    opinions: [{ name: '接口专家', role: '接口', text: '由两组先确认接口，再开始并行实现。' }], reviews: [] }])
 })
 
 test('助手只响应当前会话的 @，私聊上下文隔离，离线取消待处理私聊', { skip, timeout: 60_000 }, async (t) => {
