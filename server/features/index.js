@@ -17,4 +17,8 @@
 //   agentNodes    Agent 节点注册表（server/agent-nodes.js）
 //   relay         覆盖网络中继（shared/overlay/relay.js）；测试或未传入时为 null
 //   ChatError     抛出带错误码的业务错误
-export const FEATURES = []
+import { voiceFeature } from './voice.js'
+
+export const FEATURES = [
+  voiceFeature,
+]
