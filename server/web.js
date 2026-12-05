@@ -7,6 +7,7 @@ import { WebSocketServer } from 'ws'
 import { RELAY_PATH } from '../shared/overlay/websocket.js'
 import { SERVER_IP } from '../shared/overlay/relay.js'
 import { RUSTACK_WASM } from '../shared/overlay/load-node.js'
+import { createOverlayStream } from './overlay-stream.js'
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -43,16 +44,26 @@ async function serveStatic(root, request, response) {
 
 export function createWebServer({ root, relay, chatPort }) {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_PACKET })
+  const overlayStream = createOverlayStream(relay)
   const http = createServer((request, response) => {
+    const pathname = new URL(request.url, 'http://local').pathname
     // Agent 节点从这里下载 Rustack，节点所在机器不需要 Rust 工具链。
-    if (request.url === '/rustack.wasm') {
+    if (pathname === '/rustack.wasm') {
       response.writeHead(200, { 'Content-Type': 'application/wasm', 'Cache-Control': 'no-cache' })
       createReadStream(process.env.RUSTACK_WASM ?? RUSTACK_WASM).on('error', () => response.end()).pipe(response)
       return
     }
-    if (request.url === '/api/overlay') {
+    if (pathname === '/api/overlay') {
       response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
       response.end(JSON.stringify(relay.snapshot()))
+      return
+    }
+    if (pathname === '/api/overlay/stream') {
+      if (request.method !== 'GET') {
+        response.writeHead(405, { Allow: 'GET' }).end()
+        return
+      }
+      overlayStream.handle(request, response)
       return
     }
     void serveStatic(root, request, response)
@@ -105,6 +116,7 @@ export function createWebServer({ root, relay, chatPort }) {
     },
     close() {
       clearInterval(heartbeat)
+      overlayStream.close()
       for (const ws of sockets.clients) ws.terminate()
       return new Promise((resolve) => http.close(() => resolve()))
     },
