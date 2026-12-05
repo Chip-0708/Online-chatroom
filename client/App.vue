@@ -5,6 +5,7 @@ import { AI_CONVERSATION, ASSISTANT_BUBBLE_MS, SOCIAL_ASSISTANTS } from '../shar
 import { GROUP_AGENT_MENTION } from '../shared/group-agent.js'
 import { APPEARANCE_DEFAULTS, COMPANION_ACTIONS } from '../shared/dm-appearance.js'
 import DmAppearance from './DmAppearance.vue'
+import { assistantAvatar } from './assistant-avatar.js'
 import AiRoom from './AiRoom.vue'
 import GroupAgentTrace from './GroupAgentTrace.vue'
 
@@ -174,7 +175,7 @@ function addMessage(message) {
   else messages.set(message.conversationId, [message])
 }
 
-const changeLabels = { theme: '聊天底色', background: '聊天背景', avatar: '助手头像', tone: '助手语气' }
+const changeLabels = { theme: '聊天底色', background: '聊天背景', avatar: '助手头像', avatarPreset: '助手头像', tone: '助手语气' }
 
 function receiveAppearance(record) {
   const { conversationId, peer, revision, notice } = record
@@ -195,7 +196,7 @@ function receiveAppearance(record) {
     messageId: 'appearance:' + revision,
     conversationId,
     system: true,
-    text: notice.editor.name + ' 更新了' + notice.changed.map((key) => changeLabels[key]).join('、') + '。',
+    text: notice.editor.name + ' 更新了' + [...new Set(notice.changed.map((key) => changeLabels[key]))].join('、') + '。',
     sentAt: notice.sentAt,
   })
 }
@@ -211,12 +212,22 @@ watch(() => activeChat.value.peer?.id, async (peerId) => {
   }
 })
 
+function messageAvatar(message) {
+  if (message.companion) return assistantAvatar(message.companion.provider, currentAppearance.value)
+  if (message.agentTaskId) return assistantAvatar('deepseek')
+  return null
+}
+
 function handleEvent(event) {
   if (event.type === 'presence') {
     users.value = event.users
   } else if (event.type === 'message') {
     const message = event.message
-    if (message.recipient) {
+    if (message.companion) {
+      const peer = message.participants.find(({ id }) => id !== user.value?.id)
+      if (peer) rememberPrivateChat(peer, message.conversationId)
+      if (assistantBubbles.get(message.conversationId)?.id === message.messageId) dismissBubble(message.conversationId)
+    } else if (message.recipient) {
       const peer = message.sender.id === user.value?.id ? message.recipient : message.sender
       rememberPrivateChat(peer, message.conversationId)
     }
@@ -473,13 +484,15 @@ function onComposerKeydown(event) {
         </div>
         <template v-for="message in currentMessages" :key="message.messageId">
         <p v-if="message.system" class="dm-chat-notice">{{ message.text }}</p>
-        <article v-else class="message" :class="{ 'group-agent-message': message.agentTaskId }">
+        <article v-else class="message" :class="{ 'group-agent-message': message.agentTaskId, 'private-companion-message': message.companion }">
           <span class="avatar" :class="{ self: message.sender.id === user.id }" aria-hidden="true">
-            {{ message.sender.name[0].toUpperCase() }}
+            <img v-if="messageAvatar(message)" class="avatar-image" :src="messageAvatar(message)" alt="">
+            <template v-else>{{ message.companion ? SOCIAL_ASSISTANTS.private.icon : message.sender.name[0].toUpperCase() }}</template>
           </span>
           <div class="message-content">
             <header class="message-meta">
               <span class="message-author">{{ message.sender.name }}</span>
+              <span v-if="message.companion" class="companion-model" :title="message.companion.model">AI</span>
               <time :datetime="message.sentAt">{{ timeFormat.format(new Date(message.sentAt)) }}</time>
             </header>
             <p>{{ message.text }}</p>
@@ -490,14 +503,17 @@ function onComposerKeydown(event) {
           </div>
         </article>
         </template>
+        <p v-if="activeChat.peer && visibleBubble" class="companion-status" role="status">
+          {{ visibleBubble.status === 'running' ? '小火人正在输入…' : visibleBubble.text }}
+        </p>
       </div>
       </div>
 
       <Transition name="assistant-pop">
-        <section v-if="visibleBubble" :key="visibleBubble.id" class="assistant-bubble"
+        <section v-if="visibleBubble && !activeChat.peer" :key="visibleBubble.id" class="assistant-bubble"
           :class="'assistant-' + visibleBubble.kind" aria-live="polite">
           <span class="assistant-icon" aria-hidden="true">
-            <img v-if="activeChat.peer && currentAppearance.avatar" class="avatar-image" :src="currentAppearance.avatar" alt="">
+            <img v-if="assistantAvatar(visibleBubble.provider)" class="avatar-image" :src="assistantAvatar(visibleBubble.provider)" alt="">
             <template v-else>{{ assistant.icon }}</template>
           </span>
           <div class="assistant-content">

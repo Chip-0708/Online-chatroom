@@ -1,6 +1,7 @@
 import {
   APPEARANCE_DEFAULTS, APPEARANCE_IMAGE_EDGE, APPEARANCE_IMAGE_LIMIT, APPEARANCE_THEMES, COMPANION_TONES,
 } from '../shared/dm-appearance.js'
+import { AVATAR_PRESETS } from '../shared/avatar-presets.js'
 import { ChatError } from './chat-error.js'
 
 function webpSize(value) {
@@ -39,6 +40,7 @@ function validatePatch(patch) {
   for (const [key, value] of Object.entries(patch)) {
     let valid = false
     if (key === 'theme') valid = APPEARANCE_THEMES.some((option) => option.value === value)
+    if (key === 'avatarPreset') valid = value === null || AVATAR_PRESETS.some((option) => option.id === value)
     if (key === 'tone') valid = COMPANION_TONES.some((option) => option.value === value)
     if (key === 'avatar' || key === 'background') valid = validImage(value, key)
     if (!valid) throw new ChatError('INVALID_APPEARANCE', '私聊外观或图片格式不受支持。')
@@ -59,7 +61,7 @@ export function createAppearanceStore(database) {
   function get(id) {
     const row = select.get(id)
     if (!row) return { revision: 0, settings: APPEARANCE_DEFAULTS, notice: null }
-    return { revision: row.revision, settings: JSON.parse(row.settings), notice: JSON.parse(row.notice) }
+    return { revision: row.revision, settings: { ...APPEARANCE_DEFAULTS, ...JSON.parse(row.settings) }, notice: JSON.parse(row.notice) }
   }
   return {
     get,

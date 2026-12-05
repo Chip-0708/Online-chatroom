@@ -2,6 +2,8 @@
 import { reactive, ref } from 'vue'
 import { APPEARANCE_DEFAULTS, APPEARANCE_THEMES, COMPANION_TONES } from '../shared/dm-appearance.js'
 import AppearanceImage from './AppearanceImage.vue'
+import { AVATAR_PRESETS } from '../shared/avatar-presets.js'
+import { assistantAvatar } from './assistant-avatar.js'
 
 const props = defineProps({
   peerId: { type: String, required: true },
@@ -62,6 +64,13 @@ async function save() {
             <option v-for="option in COMPANION_TONES" :key="option.value" :value="option.value">{{ option.name }}</option>
           </select>
         </label>
+        <label class="dm-setting-option">预设头像
+          <select :value="draft.avatarPreset ?? ''" @change="draft.avatarPreset = $event.target.value || null; draft.avatar = null">
+            <option value="">跟随模型</option>
+            <option v-for="option in AVATAR_PRESETS" :key="option.id" :value="option.id">{{ option.name }}</option>
+          </select>
+        </label>
+        <img v-if="draft.avatarPreset && !draft.avatar" class="dm-avatar-preview" :src="assistantAvatar(null, draft)" alt="预设头像预览">
         <AppearanceImage v-model="draft.avatar" label="助手头像" kind="avatar" @busy="loading.avatar = $event" />
         <AppearanceImage v-model="draft.background" label="聊天背景图片" kind="background" @busy="loading.background = $event" />
       </div>

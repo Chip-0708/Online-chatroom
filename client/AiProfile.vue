@@ -1,5 +1,6 @@
 <script setup>
 import { PROFILE_FIELDS } from '../shared/ai.js'
+import { AVATAR_PRESETS } from '../shared/avatar-presets.js'
 import AppearanceImage from './AppearanceImage.vue'
 
 defineProps({
@@ -28,6 +29,13 @@ defineEmits(['remove', 'avatar-busy'])
           <option v-for="provider in providers" :key="provider.id" :value="provider.id" :disabled="!provider.available">
             {{ provider.name }} · {{ provider.available ? provider.model : '未配置' }}
           </option>
+        </select>
+      </label>
+      <label class="ai-model-field">
+        预设头像
+        <select :value="profile.avatarPreset ?? ''" @change="profile.avatarPreset = $event.target.value || null; profile.avatar = null">
+          <option value="">跟随模型</option>
+          <option v-for="option in AVATAR_PRESETS" :key="option.id" :value="option.id">{{ option.name }}</option>
         </select>
       </label>
     </div>

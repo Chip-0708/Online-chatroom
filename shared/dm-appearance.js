@@ -1,4 +1,4 @@
-export const APPEARANCE_DEFAULTS = Object.freeze({ theme: 'default', background: null, avatar: null, tone: 'playful' })
+export const APPEARANCE_DEFAULTS = Object.freeze({ theme: 'default', background: null, avatar: null, avatarPreset: null, tone: 'playful' })
 export const APPEARANCE_IMAGE_LIMIT = 24_000
 export const APPEARANCE_IMAGE_EDGE = { avatar: 192, background: 640 }
 export const APPEARANCE_THEMES = [

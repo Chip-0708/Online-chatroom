@@ -70,7 +70,7 @@ export function createChatAssistants(models) {
       const controller = new AbortController()
       const model = provider.model
       const publish = (event) => {
-        if (!controller.signal.aborted) broadcast({ ...base, id, model, ...event })
+        if (!controller.signal.aborted) broadcast({ ...base, id, model, provider: provider.id, ...event })
       }
       const recent = history.messages.filter((item) => !item.isMention && item.sequence > joinedAt.get(session))
         .map(({ name, text }) => ({ name, text: text.slice(0, 500) }))
@@ -110,7 +110,18 @@ export function createChatAssistants(models) {
         if (!isPublic) {
           const chars = Array.from(reply.trim().replace(/\s+/gu, ' '))
           text = chars.length > 96 ? chars.slice(0, 95).join('') + '…' : chars.join('')
-          history.lastReply = { text, sentAt: Date.now() }
+          const sentAt = Date.now()
+          history.lastReply = { text, sentAt }
+          broadcast({ type: 'message', message: {
+            messageId: id,
+            conversationId,
+            sender: { id: 'assistant:private', name: assistant.name },
+            participants: [message.sender, message.recipient],
+            companion: { triggerId: messageId, provider: provider.id, model },
+            text,
+            sentAt: new Date(sentAt).toISOString(),
+          } })
+          return
         }
         publish({ status: 'done', text, expiresAt: Date.now() + ASSISTANT_BUBBLE_MS })
       }).catch((error) => {

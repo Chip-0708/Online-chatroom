@@ -634,3 +634,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 .appearance-image .preview-background { width: 74px; }
 
 .conversation-tools { display: flex; align-items: center; gap: 10px; }
+
+.private-companion-message .avatar { color: #974926; background: #ffe9d8; }
+.private-companion-message .message-content { border-left: 2px solid #f0c6aa; padding-left: 9px; }
+.companion-model { font-size: 11px; color: #75452e; }
+.companion-status { margin: 5px 0 5px 42px; color: #5d6575; font-size: 12px; }
+.dm-avatar-preview { width: 48px; height: 48px; object-fit: cover; border-radius: 8px; }

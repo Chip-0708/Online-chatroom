@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { AI_CONTEXT_TURNS, makeTeam, MAX_EXPERTS, MIN_EXPERTS } from '../shared/ai.js'
 import AiNode from './AiNode.vue'
 import AiProfile from './AiProfile.vue'
+import { assistantAvatar } from './assistant-avatar.js'
 
 const props = defineProps({
   userId: { type: String, required: true },
@@ -108,7 +109,7 @@ function saveTeam() {
 
 function receive(event) {
   if (!event.nodeId && event.status === 'running') {
-    const avatars = new Map([team.value.host, ...team.value.experts].map(({ name, avatar }) => [name.trim(), avatar]))
+    const avatars = new Map([team.value.host, ...team.value.experts].map((profile) => [profile.name.trim(), assistantAvatar(profile.provider, profile)]))
     const nodes = event.nodes.map((node) => ({ ...node, avatar: avatars.get(node.profile.name) }))
     rounds.value.push({ id: event.runId, status: event.status, question: event.question, nodes,
       previousRunId: event.previousRunId, contextCount: event.contextCount ?? Number(Boolean(event.previousRunId)) })
@@ -142,7 +143,10 @@ async function start() {
   error.value = ''
   try {
     const configuration = JSON.parse(JSON.stringify(team.value))
-    for (const profile of [configuration.host, ...configuration.experts]) delete profile.avatar
+    for (const profile of [configuration.host, ...configuration.experts]) {
+      delete profile.avatar
+      delete profile.avatarPreset
+    }
     const previousRunId = newTopic.value ? null : (latest.value?.id ?? null)
     const response = await window.chat.startAi({ question: text, previousRunId, ...configuration })
     if (!response.ok) error.value = response.message
@@ -204,7 +208,7 @@ function composerKey(event) {
           <button v-for="(profile, index) in [team.host, ...team.experts]" :key="index" type="button"
             class="ai-person" :title="profile.bio || profile.role" @click="openEditor">
             <span :data-color="index % 4" class="ai-person-avatar" aria-hidden="true">
-              <img v-if="profile.avatar" class="avatar-image" :src="profile.avatar" alt="">
+              <img v-if="assistantAvatar(profile.provider, profile)" class="avatar-image" :src="assistantAvatar(profile.provider, profile)" alt="">
               <template v-else>{{ profile.name[0] }}</template>
             </span>
             <span><strong>{{ profile.name }}</strong><small>{{ profile.role }}</small></span>

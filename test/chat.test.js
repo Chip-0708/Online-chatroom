@@ -296,9 +296,16 @@ test('助手只响应当前会话的 @，私聊上下文隔离，离线取消待
   assert.equal(calls.length, 0)
 
   await send(alice, bobUser.id, '@小火人 接个梗')
-  const [a, b] = await Promise.all([alice, bob].map((client) => client.waitFor(assistant('private', 'done'))))
+  const companion = (event) => event.type === 'message' && Boolean(event.message.companion)
+  const [a, b] = await Promise.all([alice, bob].map((client) => client.waitFor(companion)))
   assert.deepEqual(a, b)
-  assert.equal(b.conversationId, privateId)
+  assert.equal(b.message.conversationId, privateId)
+  assert.deepEqual(b.message.sender, { id: 'assistant:private', name: '小火人' })
+  assert.deepEqual(b.message.participants, [aliceUser, bobUser])
+  const trigger = alice.events.find(containsMessage('@小火人 接个梗'))
+  assert.equal(b.message.companion.triggerId, trigger.message.messageId)
+  assert.ok(alice.events.indexOf(trigger) < alice.events.indexOf(a))
+  assert.equal(carol.events.some(companion), false)
   assert.equal(carol.events.some(assistant('private', 'running')), false)
   assert.equal(calls[0].input.instruction, '接个梗')
   assert.deepEqual(calls[0].input.recent.map(({ text }) => text), [
@@ -312,7 +319,7 @@ test('助手只响应当前会话的 @，私聊上下文隔离，离线取消待
   assert.equal(calls[1].input.recent.some(({ text }) => text === '私聊话题'), false)
 
   await send(bob, aliceUser.id, '@小火人 稍等')
-  await alice.waitFor((event) => assistant('private', 'running')(event) && event.id !== a.id)
+  await alice.waitFor((event) => assistant('private', 'running')(event) && event.id !== a.message.messageId)
   bob.disconnect()
   await alice.waitFor(assistant('private', 'dismissed'))
   assert.equal(calls[2].signal.aborted, true)
