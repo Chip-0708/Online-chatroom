@@ -10,6 +10,7 @@
   "scripts": {
     "build": "vite build",
     "build:gateway": "cargo build --manifest-path rustack/Cargo.toml",
+    "local:test": "node scripts/start-local-agent.js",
     "server": "node server/index.js",
     "client": "electron .",
     "test": "node --test"

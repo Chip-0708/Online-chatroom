@@ -22,6 +22,7 @@ const body = ref(null)
 const summary = ref(null)
 const busy = ref(false)
 const stopping = ref(false)
+const avatarUploads = ref(0)
 const error = ref('')
 const newTopic = ref(false)
 const current = computed(() => rounds.value.find((round) => round.id === currentId.value))
@@ -80,7 +81,12 @@ function useHostModel() {
   for (const profile of editing.value.experts) profile.provider = editing.value.host.provider
 }
 
+function trackAvatarUpload(busy) {
+  avatarUploads.value = Math.max(0, avatarUploads.value + (busy ? 1 : -1))
+}
+
 function saveTeam() {
+  if (avatarUploads.value) return
   const profiles = [editing.value.host, ...editing.value.experts]
   const names = profiles.map((profile) => profile.name.trim().toLowerCase())
   if (profiles.some((profile) => !profile.name.trim() || !profile.role.trim())) {
@@ -102,7 +108,9 @@ function saveTeam() {
 
 function receive(event) {
   if (!event.nodeId && event.status === 'running') {
-    rounds.value.push({ id: event.runId, status: event.status, question: event.question, nodes: event.nodes,
+    const avatars = new Map([team.value.host, ...team.value.experts].map(({ name, avatar }) => [name.trim(), avatar]))
+    const nodes = event.nodes.map((node) => ({ ...node, avatar: avatars.get(node.profile.name) }))
+    rounds.value.push({ id: event.runId, status: event.status, question: event.question, nodes,
       previousRunId: event.previousRunId, contextCount: event.contextCount ?? Number(Boolean(event.previousRunId)) })
     if (rounds.value.length > 20) rounds.value.shift()
     currentId.value = event.runId
@@ -134,6 +142,7 @@ async function start() {
   error.value = ''
   try {
     const configuration = JSON.parse(JSON.stringify(team.value))
+    for (const profile of [configuration.host, ...configuration.experts]) delete profile.avatar
     const previousRunId = newTopic.value ? null : (latest.value?.id ?? null)
     const response = await window.chat.startAi({ question: text, previousRunId, ...configuration })
     if (!response.ok) error.value = response.message
@@ -194,7 +203,10 @@ function composerKey(event) {
         <div class="ai-roster" aria-label="当前协作成员">
           <button v-for="(profile, index) in [team.host, ...team.experts]" :key="index" type="button"
             class="ai-person" :title="profile.bio || profile.role" @click="openEditor">
-            <span :data-color="index % 4" class="ai-person-avatar" aria-hidden="true">{{ profile.name[0] }}</span>
+            <span :data-color="index % 4" class="ai-person-avatar" aria-hidden="true">
+              <img v-if="profile.avatar" class="avatar-image" :src="profile.avatar" alt="">
+              <template v-else>{{ profile.name[0] }}</template>
+            </span>
             <span><strong>{{ profile.name }}</strong><small>{{ profile.role }}</small></span>
           </button>
         </div>
@@ -277,18 +289,18 @@ function composerKey(event) {
           <button type="button" class="ai-text-button" @click="dialog.close()">关闭</button>
         </header>
         <div class="ai-settings-body">
-          <AiProfile :profile="editing.host" :providers="providers" heading="主持人" />
+          <AiProfile :profile="editing.host" :providers="providers" heading="主持人" @avatar-busy="trackAvatarUpload" />
           <AiProfile v-for="(profile, index) in editing.experts" :key="index" :profile="profile"
-            :providers="providers" :heading="'专家 ' + (index + 1)" :removable="editing.experts.length > MIN_EXPERTS"
-            @remove="editing.experts.splice(index, 1)" />
+            :providers="providers" :heading="'专家 ' + (index + 1)" :removable="editing.experts.length > MIN_EXPERTS && !avatarUploads"
+            @remove="editing.experts.splice(index, 1)" @avatar-busy="trackAvatarUpload" />
           <button type="button" class="ai-secondary-button" :disabled="editing.experts.length >= MAX_EXPERTS" @click="addExpert">＋ 添加专家</button>
           <button type="button" class="ai-secondary-button use-host-model" @click="useHostModel">全部使用主持人模型</button>
           <p class="ai-settings-note">每位成员可选同一个模型并设定独立的角色。云端模型会收到本轮所用的协作记录。</p>
         </div>
         <footer class="ai-settings-footer">
           <p v-if="editorError" class="ai-inline-error" role="alert">{{ editorError }}</p>
-          <button type="button" class="ai-secondary-button" @click="editing = defaultTeam(); editorError = ''">恢复默认</button>
-          <button type="submit" class="primary-button">保存配置</button>
+          <button type="button" class="ai-secondary-button" :disabled="avatarUploads > 0" @click="editing = defaultTeam(); editorError = ''">恢复默认</button>
+          <button type="submit" class="primary-button" :disabled="avatarUploads > 0">保存配置</button>
         </footer>
       </form>
     </dialog>

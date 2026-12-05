@@ -29,7 +29,7 @@ async function openChatWindow() {
     },
   })
 
-  for (const action of ['register', 'login', 'send', 'logout', 'ai:catalog', 'ai:start', 'ai:stop']) {
+  for (const action of ['register', 'login', 'send', 'logout', 'ai:catalog', 'ai:start', 'ai:stop', 'agent:authorize', 'dm:appearance:get', 'dm:appearance:set']) {
     ipcMain.handle(`chat:${action}`, (event, payload) => {
       if (event.sender !== contents || event.senderFrame !== contents.mainFrame) {
         throw new Error('无效的客户端操作')

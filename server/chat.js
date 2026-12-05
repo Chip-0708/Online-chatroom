@@ -3,6 +3,7 @@ import { PUBLIC_CONVERSATION, privateConversationId } from '../shared/messages.j
 
 import { createChatAssistants } from './ai-assistants.js'
 import { createModels } from './ai-models.js'
+import { createGroupAgent } from './group-agent.js'
 import { createTeamChat } from './ai-team.js'
 import { ChatError } from './chat-error.js'
 
@@ -29,12 +30,51 @@ export function createChat(accounts, models = createModels()) {
   const online = new Map()
   const assistants = createChatAssistants(models)
   const team = createTeamChat(models)
+  const groupAgent = createGroupAgent(models, { broadcast: broadcastPublic, publishReply: publishAgentReply })
+
+  function broadcastPublic(event) {
+    let count = 0
+    for (const target of online.values()) {
+      if (!target.isOpen()) continue
+      if (target.send(event) !== false) count += 1
+    }
+    return count
+  }
+
+  function publishAgentReply(taskId, text) {
+    const messageId = randomUUID()
+    const recipientCount = broadcastPublic({ type: 'message', message: {
+      messageId, conversationId: PUBLIC_CONVERSATION, sender: { id: 'agent:group', name: '群聊 Agent' },
+      recipient: null, text, sentAt: new Date().toISOString(), agentTaskId: taskId,
+    } })
+    return { messageId, recipientCount }
+  }
 
   function publishPresence() {
     const users = Array.from(online.values(), (session) => session.user)
     for (const session of online.values()) {
       session.send({ type: 'presence', users })
     }
+  }
+
+  function privateAppearance(session, payload, update) {
+    const { user } = session
+    const peerId = payload?.peerId
+    if (typeof peerId !== 'string' || peerId === user.id || peerId.length > 64) {
+      throw new ChatError('INVALID_RECIPIENT', '请选择一位私聊对象。')
+    }
+    const peer = accounts.findUser(peerId)
+    if (!peer) throw new ChatError('INVALID_RECIPIENT', '找不到这位私聊对象。')
+    const conversationId = privateConversationId(user.id, peer.id)
+    if (!update) return { conversationId, peer, ...accounts.appearance.get(conversationId) }
+
+    const result = accounts.appearance.update(conversationId, user, payload.patch)
+    if (!result) return { updated: false }
+    const event = { type: 'dm:appearance', conversationId, ...result }
+    session.send({ ...event, peer })
+    const other = online.get(peer.id)
+    if (other?.isOpen()) other.send({ ...event, peer: user })
+    return { updated: true, revision: result.revision }
   }
 
   function publishMessage(session, payload) {
@@ -72,11 +112,14 @@ export function createChat(accounts, models = createModels()) {
     }
     const participants = recipient ? [session, recipient] : [session]
     function broadcast(update) {
-      const recipients = recipient ? participants : online.values()
-      for (const target of recipients) if (target.isOpen()) target.send(update)
+      if (!recipient) return broadcastPublic(update)
+      for (const target of participants) if (target.isOpen()) target.send(update)
     }
     broadcast(event)
-    assistants.record(event.message, participants, broadcast, payload.assistantProvider ?? 'demo')
+    if (!groupAgent.record(session, event.message)) {
+      assistants.record(event.message, participants, broadcast, payload.assistantProvider ?? 'demo',
+        () => accounts.appearance?.get(conversationId).settings.tone)
+    }
   }
 
   return {
@@ -103,6 +146,7 @@ export function createChat(accounts, models = createModels()) {
           session.user = user
           online.set(user.id, session)
           assistants.connect(session)
+          groupAgent.connect(session)
           publishPresence()
           return user
         }
@@ -110,10 +154,17 @@ export function createChat(accounts, models = createModels()) {
         case 'ai:catalog':
         case 'ai:start':
         case 'ai:stop':
+        case 'agent:authorize':
+        case 'dm:appearance:get':
+        case 'dm:appearance:set':
           if (!session.user) throw new ChatError('LOGIN_REQUIRED', '请先登录。')
           if (type === 'ai:catalog') return { providers: models.catalog, defaultAssistant: models.defaultAssistant }
           if (type === 'ai:start') return team.start(session, payload)
           if (type === 'ai:stop') return team.stop(session, payload?.runId)
+          if (type === 'agent:authorize') return groupAgent.authorize(session, payload)
+          if (type === 'dm:appearance:get' || type === 'dm:appearance:set') {
+            return privateAppearance(session, payload, type === 'dm:appearance:set')
+          }
           publishMessage(session, payload)
           return null
         default:
@@ -126,6 +177,7 @@ export function createChat(accounts, models = createModels()) {
         online.delete(session.user.id)
         team.disconnect(session)
         assistants.disconnect(session)
+        groupAgent.disconnect(session)
         publishPresence()
       }
     },

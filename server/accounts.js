@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
+import { createAppearanceStore } from './dm-appearance.js'
 
 const deriveKey = promisify(scrypt)
 const KEY_BYTES = 64
@@ -16,6 +17,8 @@ export function openAccounts(path) {
     ) STRICT
   `)
 
+  const appearance = createAppearanceStore(database)
+  const findUser = database.prepare('SELECT id, name FROM accounts WHERE id = ?')
   const find = database.prepare('SELECT * FROM accounts WHERE name = ?')
   const insert = database.prepare(`
     INSERT INTO accounts (id, name, salt, password_hash)
@@ -23,6 +26,8 @@ export function openAccounts(path) {
   `)
 
   return {
+    appearance,
+    findUser(id) { return findUser.get(id) },
     async register(name, password) {
       const salt = randomBytes(16)
       const hash = await deriveKey(password, salt, KEY_BYTES)

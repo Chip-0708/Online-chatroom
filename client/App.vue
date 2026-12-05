@@ -2,12 +2,17 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { PUBLIC_CONVERSATION, privateConversationId } from '../shared/messages.js'
 import { AI_CONVERSATION, ASSISTANT_BUBBLE_MS, SOCIAL_ASSISTANTS } from '../shared/ai.js'
+import { GROUP_AGENT_MENTION } from '../shared/group-agent.js'
+import { APPEARANCE_DEFAULTS, COMPANION_ACTIONS } from '../shared/dm-appearance.js'
+import DmAppearance from './DmAppearance.vue'
 import AiRoom from './AiRoom.vue'
+import GroupAgentTrace from './GroupAgentTrace.vue'
 
 const user = ref(null)
 const users = ref([])
 const privateChats = reactive(new Map())
 const messages = reactive(new Map())
+const appearances = reactive(new Map())
 const drafts = reactive(new Map())
 const sendErrors = reactive(new Map())
 const selected = ref(PUBLIC_CONVERSATION)
@@ -19,6 +24,11 @@ const catalogError = ref('')
 const assistantProvider = ref('demo')
 const assistantBubbles = reactive(new Map())
 const assistantNotices = reactive(new Map())
+const agentTasks = reactive(new Map())
+const agentApproval = ref(null)
+const agentLimit = ref(0)
+const agentBusy = ref(false)
+const agentNotice = ref('')
 const bubbleTimers = new Map()
 const noticeTimers = new Map()
 const name = ref('')
@@ -32,11 +42,17 @@ let unsubscribe
 
 const publicChat = { id: PUBLIC_CONVERSATION, name: '公共聊天室', peer: null }
 const activeChat = computed(() => privateChats.get(selected.value) ?? publicChat)
+const agentByTrigger = computed(() => new Map([...agentTasks.values()].map((task) => [task.triggerId, task])))
+const agentLimits = computed(() => {
+  const count = agentApproval.value?.available ?? 0
+  return [...new Set([count, Math.min(12, count), Math.min(5, count), 0])]
+})
 const onlinePeers = computed(() => users.value.filter((person) => person.id !== user.value?.id))
 const peerOnline = computed(() => (
   activeChat.value.peer && users.value.some((person) => person.id === activeChat.value.peer.id)
 ))
 const currentMessages = computed(() => messages.get(selected.value) ?? [])
+const currentAppearance = computed(() => appearances.get(selected.value)?.settings ?? APPEARANCE_DEFAULTS)
 const assistant = computed(() => SOCIAL_ASSISTANTS[activeChat.value.peer ? 'private' : 'public'])
 const visibleBubble = computed(() => assistantBubbles.get(selected.value))
 const draft = computed({
@@ -50,6 +66,7 @@ function resetSession() {
   users.value = []
   privateChats.clear()
   messages.clear()
+  appearances.clear()
   drafts.clear()
   sendErrors.clear()
   for (const timers of [bubbleTimers, noticeTimers]) {
@@ -58,6 +75,10 @@ function resetSession() {
   }
   assistantBubbles.clear()
   assistantNotices.clear()
+  agentTasks.clear()
+  agentApproval.value = null
+  agentNotice.value = ''
+  agentBusy.value = false
   providers.value = []
   catalogError.value = ''
   assistantProvider.value = 'demo'
@@ -98,6 +119,98 @@ function handleAssistant(event) {
   bubbleTimers.set(id, setTimeout(() => dismissBubble(id), status === 'running' ? 45_000 : ASSISTANT_BUBBLE_MS))
 }
 
+function handleAgentApproval(event) {
+  if (event.status === 'pending') {
+    agentApproval.value = event
+    agentLimit.value = Math.min(event.available, 12)
+    agentNotice.value = ''
+    return
+  }
+  if (event.status === 'error') {
+    agentNotice.value = event.text
+    return
+  }
+  if (agentApproval.value?.id !== event.id) return
+  agentApproval.value = null
+  agentNotice.value = {
+    expired: '授权已过期，请重新 @agent。',
+    denied: '未授权，Agent 任务已取消。',
+    accepted: '',
+  }[event.status] ?? ''
+}
+
+async function decideAgent(approve) {
+  const account = user.value
+  const id = agentApproval.value?.id
+  if (!id || agentBusy.value) return
+  agentBusy.value = true
+  agentNotice.value = ''
+  try {
+    const response = await window.chat.authorizeAgent({ id, approve, limit: agentLimit.value })
+    if (user.value === account && !response.ok) agentNotice.value = response.message
+  } catch {
+    if (user.value === account) agentNotice.value = '无法提交授权，请重试。'
+  } finally {
+    if (user.value === account) agentBusy.value = false
+  }
+}
+
+function handleAgentTask(event) {
+  const { id, triggerId, status, trace, text, authorizedCount } = event
+  if (!agentTasks.has(id)) agentTasks.set(id, { id, triggerId, status: 'running', traces: [] })
+  const task = agentTasks.get(id)
+  if (status === 'tool') {
+    task.traces.push(trace)
+  } else {
+    task.status = status
+    if (authorizedCount != null) task.authorizedCount = authorizedCount
+    if (text) task.text = text
+  }
+}
+
+function addMessage(message) {
+  const history = messages.get(message.conversationId)
+  if (history) history.push(message)
+  else messages.set(message.conversationId, [message])
+}
+
+const changeLabels = { theme: '聊天底色', background: '聊天背景', avatar: '助手头像', tone: '助手语气' }
+
+function receiveAppearance(record) {
+  const { conversationId, peer, revision, notice } = record
+  const previous = appearances.get(conversationId)
+  if (previous && revision <= previous.revision) return
+  appearances.set(conversationId, record)
+  if (!notice || notice.editor.id === user.value.id) return
+  rememberPrivateChat(peer, conversationId)
+  const key = `tcp-chat:appearance-notice:${user.value.id}:${conversationId}`
+  try {
+    const seen = revision + ':' + notice.sentAt
+    if (localStorage.getItem(key) === seen) return
+    localStorage.setItem(key, seen)
+  } catch {
+    // 同一登录会话内仍可通过版本号去重。
+  }
+  addMessage({
+    messageId: 'appearance:' + revision,
+    conversationId,
+    system: true,
+    text: notice.editor.name + ' 更新了' + notice.changed.map((key) => changeLabels[key]).join('、') + '。',
+    sentAt: notice.sentAt,
+  })
+}
+
+watch(() => activeChat.value.peer?.id, async (peerId) => {
+  const account = user.value
+  if (!peerId || !account) return
+  try {
+    const response = await window.chat.getAppearance(peerId)
+    if (account === user.value && response.ok) receiveAppearance(response.result)
+  } catch {
+    // 私聊仍可继续，重新打开会话时会再读取外观。
+  }
+})
+
 function handleEvent(event) {
   if (event.type === 'presence') {
     users.value = event.users
@@ -107,13 +220,17 @@ function handleEvent(event) {
       const peer = message.sender.id === user.value?.id ? message.recipient : message.sender
       rememberPrivateChat(peer, message.conversationId)
     }
-    const conversation = messages.get(message.conversationId)
-    if (conversation) conversation.push(message)
-    else messages.set(message.conversationId, [message])
+    addMessage(message)
+  } else if (event.type === 'dm:appearance' && user.value) {
+    receiveAppearance(event)
   } else if (event.type === 'ai:round') {
     aiRoom.value?.receive(event)
   } else if (event.type === 'ai:assistant' && user.value) {
     handleAssistant(event)
+  } else if (event.type === 'agent:approval' && user.value) {
+    handleAgentApproval(event)
+  } else if (event.type === 'agent:task' && user.value) {
+    handleAgentTask(event)
   } else if (event.type === 'disconnected' && user.value) {
     resetSession()
     authNotice.value = '连接已断开，请重新登录。'
@@ -190,9 +307,8 @@ async function loadCatalog(account) {
   }
 }
 
-function insertMention() {
+function insertMention(mention) {
   const field = composer.value
-  const mention = assistant.value.mention
   const start = field.selectionStart ?? draft.value.length
   const end = field.selectionEnd ?? start
   const prefix = draft.value.slice(0, start)
@@ -336,21 +452,28 @@ function onComposerKeydown(event) {
           <span v-if="!activeChat.peer" class="channel-mark" aria-hidden="true">#</span>
           <h1 id="conversation-title">{{ activeChat.name }}</h1>
         </div>
-        <span v-if="activeChat.peer" class="connection-status">
-          <span class="status-dot" :class="{ offline: !peerOnline }" aria-hidden="true"></span>
-          {{ peerOnline ? '在线' : '离线' }}
-        </span>
+        <div v-if="activeChat.peer" class="conversation-tools">
+          <DmAppearance :key="activeChat.peer.id" :peer-id="activeChat.peer.id" :settings="currentAppearance" />
+          <span class="connection-status">
+            <span class="status-dot" :class="{ offline: !peerOnline }" aria-hidden="true"></span>
+            {{ peerOnline ? '在线' : '离线' }}
+          </span>
+        </div>
         <span v-else class="connection-status">
           <span class="status-dot" aria-hidden="true"></span>{{ users.length }} 人在线
         </span>
       </header>
 
+      <div class="chat-surface" :data-theme="currentAppearance.theme" :class="{ 'has-wallpaper': currentAppearance.background }">
+        <img v-if="currentAppearance.background" class="dm-wallpaper" :src="currentAppearance.background" alt="">
       <div ref="messageList" class="message-list" role="log" aria-label="聊天消息">
         <div v-if="!currentMessages.length" class="empty-chat">
           <div class="empty-chat-mark" aria-hidden="true">{{ activeChat.peer ? activeChat.name[0].toUpperCase() : '#' }}</div>
           <p>还没有消息</p>
         </div>
-        <article v-for="message in currentMessages" :key="message.messageId" class="message">
+        <template v-for="message in currentMessages" :key="message.messageId">
+        <p v-if="message.system" class="dm-chat-notice">{{ message.text }}</p>
+        <article v-else class="message" :class="{ 'group-agent-message': message.agentTaskId }">
           <span class="avatar" :class="{ self: message.sender.id === user.id }" aria-hidden="true">
             {{ message.sender.name[0].toUpperCase() }}
           </span>
@@ -360,14 +483,23 @@ function onComposerKeydown(event) {
               <time :datetime="message.sentAt">{{ timeFormat.format(new Date(message.sentAt)) }}</time>
             </header>
             <p>{{ message.text }}</p>
+            <GroupAgentTrace v-if="message.agentTaskId && agentTasks.has(message.agentTaskId)"
+              :task="agentTasks.get(message.agentTaskId)" />
+            <GroupAgentTrace v-else-if="agentByTrigger.has(message.messageId) && agentByTrigger.get(message.messageId).status !== 'done'"
+              :task="agentByTrigger.get(message.messageId)" />
           </div>
         </article>
+        </template>
+      </div>
       </div>
 
       <Transition name="assistant-pop">
         <section v-if="visibleBubble" :key="visibleBubble.id" class="assistant-bubble"
           :class="'assistant-' + visibleBubble.kind" aria-live="polite">
-          <span class="assistant-icon" aria-hidden="true">{{ assistant.icon }}</span>
+          <span class="assistant-icon" aria-hidden="true">
+            <img v-if="activeChat.peer && currentAppearance.avatar" class="avatar-image" :src="currentAppearance.avatar" alt="">
+            <template v-else>{{ assistant.icon }}</template>
+          </span>
           <div class="assistant-content">
             <div class="assistant-heading">
               <strong>{{ assistant.name }}</strong>
@@ -381,9 +513,33 @@ function onComposerKeydown(event) {
         </section>
       </Transition>
 
+      <section v-if="selected === PUBLIC_CONVERSATION && agentApproval" class="group-agent-approval" aria-label="授权 Agent 读取群聊">
+        <div>
+          <strong>授权本次 Agent 任务</strong>
+          <p>仅使用你登录后、发出 @ 前的公共群聊记录，并随当前指令发送给 DeepSeek（{{ agentApproval.model }}）。授权仅本次有效。</p>
+        </div>
+        <label>
+          读取范围
+          <select v-model.number="agentLimit" :disabled="agentBusy">
+            <option v-for="count in agentLimits" :key="count" :value="count">
+              {{ count ? '最近 ' + count + ' 条消息' : '仅处理当前指令' }}
+            </option>
+          </select>
+        </label>
+        <div class="group-agent-actions">
+          <button type="button" class="ai-secondary-button" :disabled="agentBusy" @click="decideAgent(false)">取消任务</button>
+          <button type="button" class="primary-button" :disabled="agentBusy" @click="decideAgent(true)">授权并执行</button>
+        </div>
+      </section>
+
       <form class="composer" @submit.prevent="sendMessage">
+        <p v-if="selected === PUBLIC_CONVERSATION && agentNotice" role="status" class="notice-text assistant-notice">{{ agentNotice }}</p>
         <p v-if="sendErrors.has(selected)" role="alert" class="error-text">{{ sendErrors.get(selected) }}</p>
         <p v-if="assistantNotices.has(selected)" role="status" class="notice-text assistant-notice">{{ assistantNotices.get(selected) }}</p>
+        <div v-if="activeChat.peer && peerOnline" class="companion-actions" aria-label="小火人快捷互动">
+          <button v-for="action in COMPANION_ACTIONS" :key="action.label" type="button" class="ai-text-button"
+            @click="insertMention(assistant.mention + ' ' + action.request)">{{ action.label }}</button>
+        </div>
         <div class="composer-box">
           <textarea
             ref="composer" v-model="draft" rows="2" maxlength="2000" aria-label="消息内容"
@@ -392,7 +548,9 @@ function onComposerKeydown(event) {
           ></textarea>
           <div class="composer-actions">
             <div class="assistant-controls">
-              <button type="button" class="assistant-trigger" @click="insertMention">{{ assistant.mention }}</button>
+              <button v-if="selected === PUBLIC_CONVERSATION" type="button" class="assistant-trigger"
+                @click="insertMention(GROUP_AGENT_MENTION)">{{ GROUP_AGENT_MENTION }}</button>
+              <button type="button" class="assistant-trigger" @click="insertMention(assistant.mention)">{{ assistant.mention }}</button>
               <select v-if="providers.length" v-model="assistantProvider" aria-label="聊天助手模型"
                 :title="assistantProvider === 'demo' ? '本地规则演示' : '发送 @ 时会把本会话的近期消息交给所选云端模型'">
                 <option v-for="provider in providers" :key="provider.id" :value="provider.id" :disabled="!provider.available">

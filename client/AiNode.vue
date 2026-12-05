@@ -11,7 +11,10 @@ const model = computed(() => props.providers.find((item) => item.id === props.no
 
 <template>
   <article class="ai-node" :class="['node-' + node.stage, 'node-' + node.status]">
-    <span class="ai-node-avatar" aria-hidden="true">{{ node.profile.name[0] }}</span>
+    <span class="ai-node-avatar" aria-hidden="true">
+      <img v-if="node.avatar" class="avatar-image" :src="node.avatar" alt="">
+      <template v-else>{{ node.profile.name[0] }}</template>
+    </span>
     <div class="ai-speech">
       <header class="ai-node-header">
         <div class="ai-node-identity" :title="model?.model ?? node.profile.provider">

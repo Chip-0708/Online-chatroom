@@ -8,6 +8,9 @@ contextBridge.exposeInMainWorld('chat', {
   aiCatalog: () => ipcRenderer.invoke('chat:ai:catalog'),
   startAi: (round) => ipcRenderer.invoke('chat:ai:start', round),
   stopAi: (runId) => ipcRenderer.invoke('chat:ai:stop', { runId }),
+  authorizeAgent: (decision) => ipcRenderer.invoke('chat:agent:authorize', decision),
+  getAppearance: (peerId) => ipcRenderer.invoke('chat:dm:appearance:get', { peerId }),
+  setAppearance: (data) => ipcRenderer.invoke('chat:dm:appearance:set', data),
   onEvent(callback) {
     const listener = (_event, data) => callback(data)
     ipcRenderer.on('chat:event', listener)

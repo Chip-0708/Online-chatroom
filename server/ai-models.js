@@ -7,6 +7,8 @@ const definitions = [
   { id: 'doubao', name: '豆包（火山方舟）', url: 'https://ark.cn-beijing.volces.com/api/v3/chat/completions', keys: ['ARK_API_KEY', 'DOUBAO_API_KEY'], modelKey: 'DOUBAO_MODEL', model: 'doubao-seed-2-0-lite-260428' },
 ]
 
+const providerIdPattern = /^[a-zA-Z0-9_.:-]{1,128}$/
+
 export function createModels({ env = process.env, fetcher = globalThis.fetch } = {}) {
   const demo = { id: 'demo', name: '本地演示', model: '规则演示', available: true, demo: true }
   const providers = definitions.map((item) => {
@@ -19,12 +21,8 @@ export function createModels({ env = process.env, fetcher = globalThis.fetch } =
   const defaultAssistant = catalog.find((item) => item.available && !item.demo)?.id ?? demo.id
   let active = 0
 
-  async function complete(id, { system, input, signal, maxTokens = 900, fallback }) {
+  async function requestCompletion(id, { messages, signal, maxTokens, tool, tools }) {
     signal?.throwIfAborted()
-    if (id === demo.id) {
-      await delay(260, undefined, { signal })
-      return fallback
-    }
     const provider = providers.find((item) => item.id === id && item.available)
     if (!provider) throw new ChatError('MODEL_UNAVAILABLE', '所选模型尚未在服务端配置。')
     if (active >= 18) throw new ChatError('AI_BUSY', '模型请求较多，请稍后再试。')
@@ -38,29 +36,25 @@ export function createModels({ env = process.env, fetcher = globalThis.fetch } =
         headers: { Authorization: `Bearer ${provider.apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: provider.model,
-          messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(input) }],
+          messages,
           thinking: { type: 'disabled' },
           [id === 'doubao' ? 'max_completion_tokens' : 'max_tokens']: maxTokens,
+          ...(tool && { tools, tool_choice: { type: 'function', function: { name: tool } } }),
         }),
         signal: requestSignal,
       })
       if (!response.ok) {
         await response.body?.cancel()
-        const messages = {
+        const errors = {
           401: '鉴权失败，请检查服务端 API Key。',
           402: '额度不足，请检查模型账号余额。',
           403: '无权调用该模型，请检查平台权限。',
           404: '找不到模型，请检查模型 ID 或推理接入点。',
           429: '请求过多，请稍后重试。',
         }
-        throw new ChatError('MODEL_ERROR', `${provider.name}${messages[response.status] ?? `请求失败（HTTP ${response.status}）。`}`)
+        throw new ChatError('MODEL_ERROR', `${provider.name}${errors[response.status] ?? `请求失败（HTTP ${response.status}）。`}`)
       }
-      const body = await response.json()
-      const text = body?.choices?.[0]?.message?.content
-      if (typeof text !== 'string' || !text.trim()) {
-        throw new ChatError('MODEL_ERROR', `${provider.name}未返回可显示的文本。`)
-      }
-      return text.trim()
+      return await response.json()
     } catch (error) {
       if (signal?.aborted || error instanceof ChatError) throw error
       const details = timeout.aborted ? '请求超时，请重试。' : '连接失败，请检查服务端网络。'
@@ -70,5 +64,42 @@ export function createModels({ env = process.env, fetcher = globalThis.fetch } =
     }
   }
 
-  return { catalog, defaultAssistant, complete }
+  async function complete(id, { system, input, signal, maxTokens = 900, fallback }) {
+    signal?.throwIfAborted()
+    if (id === demo.id) {
+      await delay(260, undefined, { signal })
+      return fallback
+    }
+    const body = await requestCompletion(id, {
+      messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(input) }],
+      signal,
+      maxTokens,
+    })
+    const answer = body?.choices?.[0]?.message?.content
+    if (typeof answer !== 'string' || !answer.trim()) {
+      const provider = providers.find((item) => item.id === id)
+      throw new ChatError('MODEL_ERROR', `${provider.name}未返回可显示的文本。`)
+    }
+    return answer.trim()
+  }
+
+  async function callTool({ messages, tools, tool, signal, maxTokens }) {
+    const body = await requestCompletion('deepseek', { messages, tools, tool, signal, maxTokens })
+    const choice = body?.choices?.[0]
+    const calls = choice?.message?.tool_calls
+    const call = calls?.[0]
+    if (choice?.finish_reason !== 'tool_calls' || !Array.isArray(calls) || calls.length !== 1 ||
+        call?.type !== 'function' || call.function?.name !== tool || typeof call.function.arguments !== 'string' ||
+        call.function.arguments.length > 24_000 || typeof call.id !== 'string' || !providerIdPattern.test(call.id) ||
+        typeof body.id !== 'string' || !providerIdPattern.test(body.id)) {
+      throw new ChatError('MODEL_TOOL_ERROR', `DeepSeek 未返回有效的 ${tool} 调用。`)
+    }
+    return {
+      responseId: body.id,
+      model: body.model,
+      message: { role: 'assistant', content: choice.message.content ?? null, tool_calls: [call] },
+    }
+  }
+
+  return { catalog, defaultAssistant, complete, callTool }
 }

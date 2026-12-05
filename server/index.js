@@ -18,12 +18,13 @@ export function createChatServer(databasePath, { models } = {}) {
       user: null,
       isOpen: () => !socket.destroyed,
       send(message) {
-        if (socket.destroyed) return
+        if (socket.destroyed) return false
         if (socket.writableLength > 256 * 1024) {
           socket.destroy()
-          return
+          return false
         }
         socket.write(encodeFrame(message))
+        return true
       },
     }
     socket.once('close', () => chat.disconnect(session))
@@ -70,7 +71,7 @@ export function createChatServer(databasePath, { models } = {}) {
   return {
     async listen(port, host = '127.0.0.1') {
       const listening = once(server, 'listening')
-      server.listen({ port, host })
+      server.listen({ port, host: process.env.CHAT_TRANSPORT === 'loopback' ? '127.0.0.1' : host })
       await listening
       return server.address()
     },
@@ -99,7 +100,8 @@ async function main() {
   const server = createChatServer(databasePath)
   try {
     const address = await server.listen(port)
-    console.log(`聊天室监听 ${address.address}:${address.port}`)
+    const transport = process.env.CHAT_TRANSPORT === 'loopback' ? '本机回环' : 'Rustack'
+    console.log(`聊天室监听 ${address.address}:${address.port}（${transport}）`)
   } catch (error) {
     await server.close()
     throw error

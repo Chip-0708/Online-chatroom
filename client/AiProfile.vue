@@ -1,5 +1,6 @@
 <script setup>
 import { PROFILE_FIELDS } from '../shared/ai.js'
+import AppearanceImage from './AppearanceImage.vue'
 
 defineProps({
   profile: { type: Object, required: true },
@@ -7,7 +8,7 @@ defineProps({
   heading: { type: String, required: true },
   removable: Boolean,
 })
-defineEmits(['remove'])
+defineEmits(['remove', 'avatar-busy'])
 </script>
 
 <template>
@@ -30,5 +31,6 @@ defineEmits(['remove'])
         </select>
       </label>
     </div>
+    <AppearanceImage v-model="profile.avatar" label="角色头像" kind="avatar" @busy="$emit('avatar-busy', $event)" />
   </fieldset>
 </template>
