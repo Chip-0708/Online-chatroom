@@ -300,7 +300,7 @@ export function createAgentNodes({ onChange = () => {}, now = () => Date.now() }
 
     /** 以 ownerId 的身份调用其名下节点的工具，返回节点给出的结果。 */
     call(ownerId, nodeName, tool, args = {}, { signal } = {}) {
-      const node = [...nodes.values()].find((item) => item.ownerId === ownerId && item.name === nodeName)
+      const node = [...nodes.values()].find((item) => item.ownerId === ownerId && (item.name === nodeName || item.id === nodeName))
       if (!node) {
         const names = list(ownerId).map((item) => item.name)
         throw new ChatError('NODE_NOT_FOUND', names.length ? `找不到节点 ${nodeName}，可用节点：${names.join('、')}。` : '你名下没有在线的 Agent 节点。')

@@ -347,7 +347,7 @@ const blocks = computed(() => parseReport(run.value?.report || ''))
           <section v-show="tab === 'evidence'" :id="`${prefix}-panel-evidence`" class="panel" role="tabpanel" :aria-labelledby="`${prefix}-evidence`" tabindex="0">
             <div class="filters" role="group" aria-label="按证据来源筛选">
               <button type="button" :aria-pressed="filter === 'all'" @click="filter = 'all'">全部 <span>{{ run.evidence?.length ?? 0 }}</span></button>
-              <button v-for="(label, key) in sources" :key="key" type="button" :aria-pressed="filter === key" @click="filter = key">{{ label }} <span :aria-label="`来源统计 ${run.sourceStats?.[key] ?? '待确认'}`">{{ run.sourceStats?.[key] ?? '—' }}</span></button>
+              <button v-for="(label, key) in sources" :key="key" type="button" :aria-pressed="filter === key" @click="filter = key">{{ label }} <span :aria-label="`来源统计 ${run.sourceStats?.[key]?.count ?? '待确认'}`">{{ run.sourceStats?.[key]?.count ?? '—' }}</span></button>
             </div>
             <p class="sr-only" role="status">当前显示 {{ evidence.length }} 条证据</p>
             <div class="cards"><article v-for="item in evidence" :key="item.id" class="card">

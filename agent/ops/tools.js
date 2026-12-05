@@ -296,7 +296,7 @@ export function parseNginxServerNames(confText) {
       return idx >= 0 ? line.slice(0, idx) : line
     })
     .join('\n')
-  const re = /\bserver_name\s+([^;]+);/g
+  const re = /(?:^|[{;\n])\s*server_name\s+([^;]+);/g
   let match
   while ((match = re.exec(cleaned)) !== null) {
     for (const token of match[1].trim().split(/\s+/)) {
