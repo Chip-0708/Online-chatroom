@@ -14,4 +14,8 @@
 //   sendText(text)  以当前会话发送一条消息（与点击“发送”相同）
 //   setDraft(text)  替换当前会话的输入框内容
 //   open(id)        切换到会话或功能视图（PUBLIC_CONVERSATION、`feature:<id>` 等）
-export const FEATURES = []
+import { voiceFeature } from './voice/index.js'
+
+export const FEATURES = [
+  voiceFeature,
+]
