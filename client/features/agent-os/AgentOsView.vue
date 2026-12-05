@@ -213,7 +213,7 @@ async function invoke(pending = null) {
   <section class="console" aria-label="Agent OS 分布式控制台">
     <header class="mast">
       <div class="mast-row">
-        <h1>AGENT OS <span>// DISTRIBUTED MESH</span></h1>
+        <h1>Agent OS <span>Distributed Mesh</span></h1>
         <button class="refresh" type="button" :disabled="loading" @click="refresh">
           <span aria-hidden="true">↻</span> {{ loading ? 'Refreshing…' : 'Refresh' }}
         </button>
@@ -252,7 +252,7 @@ async function invoke(pending = null) {
             <div class="metric"><span>JOBS</span> {{ n.metrics?.activeJobs ?? '—' }}</div>
           </div>
           <div class="heartbeat">最近心跳 <span>{{ heartbeat(n.lastSeen) }}</span></div>
-          <div v-if="n.capabilities.length" class="chips"><span v-for="cap in n.capabilities" :key="cap" class="cap">{{ cap }}</span></div>
+          <div v-if="n.capabilities.length" class="chips"><span v-for="cap in n.capabilities" :key="cap" class="cap tag">{{ cap }}</span></div>
           <div v-if="n.tools.length" class="tools"><button v-for="t in n.tools" :key="t.name" type="button" :title="t.description" :disabled="busy" @click="pickTool(n, t)"><span aria-hidden="true">›</span> {{ t.name }}</button></div>
           <button type="button" class="ask" @click="askMutsumi(n)">在聊天中询问若叶睦 <span aria-hidden="true">↗</span></button>
         </article>
@@ -282,7 +282,7 @@ async function invoke(pending = null) {
             <p v-if="tool?.description" class="description">{{ tool.description }}</p>
             <details v-if="tool"><summary>输入 schema</summary><pre>{{ schemaText }}</pre></details>
             <label class="args">JSON 参数<textarea ref="editor" v-model="argumentsText" rows="7" spellcheck="false" autocapitalize="off" :disabled="!tool" @input="resetResult"></textarea></label>
-            <button class="run" type="submit" :disabled="busy || !tool"><span aria-hidden="true">▷</span> {{ busy ? '执行中…' : 'Run' }}</button>
+            <button class="run primary-button" type="submit" :disabled="busy || !tool"><span aria-hidden="true">▷</span> {{ busy ? '执行中…' : 'Run' }}</button>
           </fieldset>
         </form>
         <div class="result">
@@ -306,7 +306,6 @@ async function invoke(pending = null) {
 
 <style scoped>
 .console {
-  color-scheme: dark;
   width: 100%;
   min-width: 0;
   max-width: 100rem;
@@ -314,97 +313,84 @@ async function invoke(pending = null) {
   padding: clamp(1rem, 3vw, 2.5rem);
   background: var(--bg);
   color: var(--text);
-  font: .875rem/1.55 var(--font-sans);
+  font: .875rem/1.625 var(--font-body);
   overflow-wrap: anywhere;
 }
 .console :is(h1, h2, h3, p, dl, dd, pre) { margin: 0; }
-.console :is(button, input, textarea, select) { font: inherit; color: inherit; }
-.console button {
-  padding: .45rem .75rem;
-  border: 1px solid var(--line-strong);
-  border-radius: .3rem;
-  background: var(--surface-2);
-  cursor: pointer;
-  overflow-wrap: anywhere;
-}
-.console button:hover:enabled { color: var(--cyan-hover); border-color: var(--cyan); }
-.console :is(button, select, textarea):disabled { opacity: .55; cursor: default; }
-.console :is(button, input, textarea, select, summary, [tabindex]):focus-visible {
-  outline: 2px solid var(--cyan);
-  outline-offset: 3px;
-}
-.mast { padding-bottom: 1.25rem; border-bottom: 1px solid var(--line-cyan); }
+.console :is(input, textarea, select) { font: inherit; }
+
+
+.mast { padding-bottom: 1.25rem; border-bottom: 1px solid var(--line); }
 .mast-row, .section-title, .card-head, .heartbeat { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
-.mast-row h1 { color: var(--text-bright); font: 700 clamp(1.6rem, 4vw, 3rem)/1.15 var(--font-mono); letter-spacing: -.055em; }
-.mast-row h1 span { display: inline-block; color: var(--cyan); font-size: .42em; letter-spacing: .065em; }
+.mast-row h1 { color: var(--text); font: 500 clamp(1.8rem, 4vw, 3rem)/1.15 var(--font-book); letter-spacing: -.055em; }
+.mast-row h1 span { display: inline-block; color: var(--muted); font: .75rem/1.5 var(--font-mono); letter-spacing: .08em; }
 .console .refresh { flex: none; font-family: var(--font-mono); }
 .counters, .filters, .chips, .tools, .modes { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
 .counters { margin: 1rem 0 1.5rem; gap: .55rem 1.35rem; }
 .counters, .section-title > span, .metadata dt, .metrics, .status, .chip, .cap, .ip, .tools button, .receipt, .heartbeat span { font-family: var(--font-mono); }
 .counters, .section-title > span { color: var(--muted); font-size: .72rem; letter-spacing: .065em; }
-.counters b { color: var(--text-bright); font-size: 1.05rem; }
-.online-count { color: var(--cyan); }
+.counters b { color: var(--text); font-size: 1.05rem; }
+
 .filters { gap: .75rem 1rem; }
-.search { display: flex; align-items: center; gap: .5rem; padding-inline-start: .75rem; width: min(100%, 19rem); background: var(--bg-deep); border: 1px solid var(--line-strong); border-radius: .3rem; }
-.search span { color: var(--cyan); font-size: 1.2rem; }
+.search { display: flex; align-items: center; gap: .5rem; padding-inline-start: .75rem; width: min(100%, 19rem); background: var(--surface-2); border: 1px solid var(--line); }
+.search span { color: var(--text); font-size: 1.2rem; }
 .search input { min-width: 0; width: 100%; padding: .55rem; background: transparent; border: 0; }
 .filters .chips { flex: 1 1 18rem; }
-.console .chip, .cap { font-size: .75rem; padding: .22rem .58rem; border-radius: .2rem; }
-.console [aria-pressed='true'] { background: var(--cyan-soft); color: var(--cyan); border-color: var(--line-cyan); }
+.console .chip, .cap { font-size: .75rem; padding: .22rem .58rem; }
+
 .directory, .runner { margin-top: clamp(1.5rem, 3vw, 2.5rem); }
 .section-title { margin-bottom: .85rem; flex-wrap: wrap; }
-.section-title h2 { font: 600 clamp(1.05rem, 2vw, 1.3rem)/1.3 var(--font-mono); color: var(--text-bright); }
+.section-title h2 { font: 600 clamp(1.05rem, 2vw, 1.3rem)/1.3 var(--font-book); color: var(--text); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); gap: .9rem; }
-.card, .empty, .workbench { background: var(--surface); border-radius: .4rem; }
-.card { min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: .9rem; padding: 1.15rem; box-shadow: inset 0 1px var(--line-strong); }
+.card, .empty, .workbench { background: var(--surface); }
+.card { min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: .9rem; padding: 1.15rem; border: 1px solid var(--line); }
 .card-head { align-items: flex-start; }
-.card h3, .empty h3, .result h3 { color: var(--text-bright); font-size: 1rem; }
-.ip { color: var(--cyan); }
+.card h3, .empty h3, .result h3 { color: var(--text); font-size: 1rem; }
+.ip { color: var(--muted); }
 .status { display: inline-flex; align-items: center; gap: .5rem; color: var(--amber); font-size: .75rem; }
-.status i { width: .5rem; height: .5rem; background: currentColor; border-radius: 50%; }
-.status.online { color: var(--cyan); }
-.online i { animation: heartbeat 3s ease-out infinite; }
-@keyframes heartbeat { 0%, 45% { box-shadow: 0 0 0 0 var(--line-cyan); } 85%, 100% { box-shadow: 0 0 0 .32rem transparent; } }
+.status i { width: .5rem; height: .5rem; background: currentColor; }
+.status.online, .online-count { color: var(--success); }
+
 .metadata { display: grid; grid-template-columns: auto 1fr; gap: .15rem 1rem; align-items: baseline; }
 .metadata dt, .metrics span, .heartbeat, .idle, .description, .empty p { color: var(--muted); }
 .metadata dt, .metrics { font-size: .73rem; }
 .metadata dd { min-width: 0; }
-.metrics { display: grid; grid-template-columns: 1fr 1fr; gap: .55rem 1rem; padding: .75rem; background: var(--bg-deep); border-radius: .25rem; }
+.metrics { display: grid; grid-template-columns: 1fr 1fr; gap: .55rem 1rem; padding: .75rem; background: var(--surface-2); }
 .meter { display: grid; grid-template-columns: 1fr auto; align-items: center; }
-.track { grid-column: 1 / -1; height: .2rem; background: var(--surface-3); }
-.track i { display: block; height: 100%; background: var(--cyan); }
-.meter:nth-child(2) .track i { background: var(--violet); }
+.track { grid-column: 1 / -1; height: .2rem; background: var(--block); }
+.track i { display: block; height: 100%; background: var(--text); }
+.meter:nth-child(2) .track i { background: var(--muted); }
 .heartbeat { font-size: .75rem; }
-.cap { background: var(--surface-3); color: var(--text); }
+
 .console .tools button { font: .78rem var(--font-mono); padding: .4rem .55rem; background: var(--bg); }
-.tools button span { color: var(--cyan); }
-.console .ask { align-self: flex-start; margin-top: auto; color: var(--mutsumi-bright); border-color: var(--mutsumi-border); background: var(--mutsumi-surface); }
+.tools button span { color: var(--text); }
+.console .ask { align-self: flex-start; margin-top: auto; }
 .empty, .workbench { padding: clamp(1rem, 2vw, 1.5rem); }
 .empty { display: grid; justify-items: start; gap: .7rem; }
-.console pre, .console textarea { font: .82rem/1.65 var(--font-mono); background: var(--bg-deep); }
-.console pre { padding: .85rem; max-width: 100%; max-height: 30rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: .25rem; }
-.empty pre { color: var(--cyan); }
+.console pre, .console textarea { font: .82rem/1.65 var(--font-mono); background: var(--surface-2); }
+.console pre { padding: .85rem; max-width: 100%; max-height: 30rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.empty pre { color: var(--text); }
 .workbench { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 1.5rem; }
 .workbench fieldset { display: grid; gap: .85rem; min-width: 0; padding: 0; margin: 0; border: 0; }
 .selectors { display: grid; grid-template-columns: 1fr 1fr; gap: .7rem; }
 .selectors label, .args { display: grid; min-width: 0; gap: .35rem; font-size: .8rem; color: var(--muted); }
-.console select, .console textarea { width: 100%; min-width: 0; border: 1px solid var(--line-strong); border-radius: .25rem; padding: .55rem; color: var(--text); background: var(--bg-deep); }
+.console select, .console textarea { width: 100%; min-width: 0; border: 1px solid var(--line); padding: .55rem; color: var(--text); background: var(--surface-2); }
 .console textarea { resize: vertical; }
 .description, .console summary { font-size: .82rem; }
-.console summary { cursor: pointer; color: var(--cyan); }
+.console summary { cursor: pointer; color: var(--text); }
 .console details[open] summary { margin-bottom: .5rem; }
-.console .run { justify-self: start; min-width: 6rem; font: 600 .9rem var(--font-mono); color: var(--bg-deep); background: var(--cyan); border-color: var(--cyan); }
-.console .run:hover:enabled { background: var(--cyan-hover); color: var(--bg-deep); }
-.result { min-width: 0; padding: 1rem; background: var(--bg-deep); border-radius: .3rem; }
+.console .run { justify-self: start; min-width: 6rem; font: 600 .9rem var(--font-body); }
+
+.result { min-width: 0; padding: 1rem; background: var(--surface-2); }
 .result > *, .result .receipt, .result .idle { margin-bottom: .65rem; }
 .result pre { padding: 0; color: var(--text); }
-.receipt { color: var(--cyan); }
+.receipt { color: var(--text); }
 .receipt span { color: var(--muted); }
-.console .error, .warning { padding: .75rem; border-radius: .25rem; }
-.console .error { background: var(--red-soft); color: var(--red); margin-bottom: .65rem; }
-.warning { background: var(--amber-soft); color: var(--amber); }
+.console .error, .warning { padding: .75rem; }
+.console .error { background: var(--surface-2); color: var(--danger); margin-bottom: .65rem; }
+.warning { background: var(--surface-2); color: var(--amber); }
 .warning p { margin-block: .35rem .65rem; white-space: pre-wrap; }
-.console .warning button { border-color: var(--amber); color: var(--amber); background: var(--bg-deep); }
+.console .warning button { border-color: var(--amber); color: var(--amber); background: var(--surface-2); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 52rem) { .workbench { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 35rem) {
@@ -413,5 +399,5 @@ async function invoke(pending = null) {
   .selectors { grid-template-columns: minmax(0, 1fr); }
   .counters { gap: .45rem .8rem; }
 }
-@media (prefers-reduced-motion: reduce) { .online i { animation: none; } }
+
 </style>

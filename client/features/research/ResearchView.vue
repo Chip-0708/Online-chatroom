@@ -252,18 +252,18 @@ const blocks = computed(() => parseReport(run.value?.report || ''))
 <template>
   <section class="workbench" lang="zh-CN" aria-label="深度研究工作台">
     <header class="masthead">
-      <div class="wordmark"><span class="sigil" aria-hidden="true">◈</span><h1>MULTI-AGENT DEEP RESEARCH</h1></div>
+      <div class="wordmark"><h1>Multi-Agent Deep Research</h1></div>
       <p class="route">Planner → Parallel Researchers <span>(alphaXiv/arXiv + GitHub + HuggingFace + Overlay Nodes)</span> → Critic/Verifier <span>(PhyAgentOS loop)</span> → Synthesizer</p>
     </header>
 
     <form class="composer" @submit.prevent="start">
       <label class="field-label"><span>研究主题</span>
-        <span class="input-row"><span class="prompt" aria-hidden="true">&gt;</span>
+        <span class="input-row">
           <input ref="topicInput" v-model="topic" placeholder="输入研究问题" autocomplete="off" />
         </span>
       </label>
       <button v-if="isLive" class="action cancel" type="button" :disabled="operation.cancel?.busy || starting" @click="perform('cancel')">{{ operation.cancel?.busy ? '正在取消…' : '取消研究' }}</button>
-      <button v-else class="action primary" type="submit" :disabled="starting || !topic.trim()">{{ starting ? '正在启动…' : '开始研究' }}</button>
+      <button v-else class="action primary-button" type="submit" :disabled="starting || !topic.trim()">{{ starting ? '正在启动…' : '开始研究' }}</button>
       <div class="presets" aria-label="预设主题"><button v-for="text in presets" :key="text" type="button" @click="usePreset(text)">{{ text }}</button></div>
     </form>
     <p v-if="startError" class="error" role="alert">{{ startError }}</p>
@@ -291,9 +291,9 @@ const blocks = computed(() => parseReport(run.value?.report || ''))
 
       <div class="results">
         <header v-if="run" class="run-head"><h2>{{ run.topic }}</h2>
-          <div class="metadata"><span class="badge" :data-status="run.status" role="status">{{ statusLabels[run.status] || run.status }}</span>
+          <div class="metadata"><span class="tag badge" :data-status="run.status" role="status">{{ statusLabels[run.status] || run.status }}</span>
             <span>{{ run.providerId }}</span><span v-if="run.createdAt">开始 {{ formatDate(run.createdAt) }}</span><span v-if="run.finishedAt">结束 {{ formatDate(run.finishedAt) }}</span>
-            <span v-if="run.replanned" class="badge amber">已重新规划</span>
+            <span v-if="run.replanned" class="tag badge amber">已重新规划</span>
           </div>
         </header>
         <ol class="pipeline" aria-label="研究流程">
@@ -304,7 +304,6 @@ const blocks = computed(() => parseReport(run.value?.report || ''))
           </li>
         </ol>
         <div v-if="!run" class="empty">
-          <span class="empty-glyph" aria-hidden="true">◈</span>
           <h2>{{ loading ? '正在读取研究记录' : '等待研究主题' }}</h2>
           <p>输入问题或选择预设主题以开始研究。</p>
         </div>
@@ -352,7 +351,7 @@ const blocks = computed(() => parseReport(run.value?.report || ''))
             <p class="sr-only" role="status">当前显示 {{ evidence.length }} 条证据</p>
             <div class="cards"><article v-for="item in evidence" :key="item.id" class="card">
               <div class="metadata"><span class="source">{{ sources[sourceKey(item.source)] || item.source }}</span>
-                <span v-if="item.year != null" class="badge">{{ item.year }}</span><span v-if="item.stars != null" class="badge">★ {{ item.stars }}</span><span v-if="item.downloads != null" class="badge">下载 {{ item.downloads }}</span>
+                <span v-if="item.year != null" class="tag badge">{{ item.year }}</span><span v-if="item.stars != null" class="tag badge">★ {{ item.stars }}</span><span v-if="item.downloads != null" class="tag badge">下载 {{ item.downloads }}</span>
               </div>
               <h3><a v-if="safeUrl(item.url)" :href="safeUrl(item.url)" target="_blank" rel="noopener noreferrer">{{ item.title }} <span aria-hidden="true">↗</span></a><template v-else>{{ item.title }}</template></h3>
               <p v-if="item.summary">{{ item.summary }}</p>
@@ -363,7 +362,7 @@ const blocks = computed(() => parseReport(run.value?.report || ''))
 
           <section v-show="tab === 'verification'" :id="`${prefix}-panel-verification`" class="panel" role="tabpanel" :aria-labelledby="`${prefix}-verification`" tabindex="0">
             <template v-if="verification">
-              <div class="verdict"><span class="score">Critic <b>{{ verification.score ?? '—' }}</b> / 100</span><strong>{{ verification.verdict }}</strong><span v-if="verification.needsReplan" class="badge amber">建议重新规划</span></div>
+              <div class="verdict"><span class="score">Critic <b>{{ verification.score ?? '—' }}</b> / 100</span><strong>{{ verification.verdict }}</strong><span v-if="verification.needsReplan" class="tag badge amber">建议重新规划</span></div>
               <p v-if="verification.summary">{{ verification.summary }}</p>
               <div v-for="(label, key) in { gaps: '证据缺口', contradictions: '矛盾项', suggestions: '建议' }" :key="key" class="check-group">
                 <h3>{{ label }}</h3><ul v-if="verification[key]?.length"><li v-for="(entry, i) in verification[key]" :key="i">{{ entry }}</li></ul><p v-else class="muted">暂无记录</p>
@@ -390,46 +389,33 @@ const blocks = computed(() => parseReport(run.value?.report || ''))
   padding: clamp(1rem, 3vw, 3rem);
   background: var(--bg);
   color: var(--text);
-  font: 0.94rem/1.6 var(--font-sans);
+  font: 0.94rem/1.625 var(--font-body);
   overflow-wrap: anywhere;
   container-type: inline-size;
 }
 .workbench :is(h1, h2, h3, h4, h5, h6, p, ol, ul, figure) { margin: 0; }
 .workbench :is(ul, ol) { padding-inline-start: 1.4em; }
-.workbench :is(button, input) { font: inherit; color: inherit; }
-.workbench button {
-  min-height: 2.2rem;
-  padding: .3rem .75rem;
-  border: 1px solid var(--line-strong);
-  border-radius: .25rem;
-  background: var(--surface);
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-.workbench button:hover:enabled { border-color: var(--cyan); color: var(--cyan-hover); }
-.workbench button:disabled { cursor: default; color: var(--muted); background: var(--surface-2); border-color: var(--line); }
-.workbench :deep(:focus-visible) { outline: 2px solid var(--cyan); outline-offset: 2px; }
-.workbench :deep(a) { color: var(--cyan); text-underline-offset: .2em; }
-.workbench :deep(a:hover) { color: var(--cyan-hover); }
-.workbench h2 { font-size: 1.16rem; line-height: 1.45; color: var(--text-bright); }
-.workbench h3 { font-size: 1rem; color: var(--text-bright); }
+.workbench input { font: inherit; }
+
+.workbench :deep(a) { color: var(--accent); text-underline-offset: .2em; }
+.workbench h2 { font: 500 1.16rem/1.45 var(--font-book); color: var(--text); }
+.workbench h3 { font-size: 1rem; color: var(--text); }
 .masthead { padding-block: .4rem 1.4rem; }
 .wordmark, .metadata, .toolbar, .filters, .feedback, .verdict, .presets, .rail-head { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .wordmark { flex-wrap: nowrap; gap: .85rem; }
-.sigil { color: var(--cyan); font: 2.6rem/1 var(--font-mono); }
-.wordmark h1 { color: var(--text-bright); font: 700 clamp(1.25rem, 3vw, 2.3rem)/1.15 var(--font-mono); letter-spacing: -.045em; }
+
+.wordmark h1 { color: var(--text); font: 500 clamp(1.8rem, 4vw, 3rem)/1.15 var(--font-book); letter-spacing: -.045em; }
 .masthead .route { margin-top: .7rem; max-width: 100ch; color: var(--muted); font: .8rem/1.7 var(--font-mono); }
 .route span { color: var(--text); }
 .composer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .7rem; padding: 1rem; background: var(--surface); }
 .field-label { display: grid; gap: .45rem; color: var(--text); font-weight: 600; }
-.input-row { display: flex; align-items: center; gap: .65rem; background: var(--bg-deep); border: 1px solid var(--line-strong); border-radius: .25rem; padding-inline: .8rem; }
-.input-row:focus-within { border-color: var(--cyan); }
-.prompt { font: 1.15rem var(--font-mono); color: var(--cyan); }
+.input-row { display: flex; align-items: center; gap: .65rem; background: var(--surface-2); border: 1px solid var(--line); padding-inline: .8rem; }
+.input-row:focus-within { border-color: var(--text); }
+
 .input-row input { flex: 1; width: 100%; min-width: 0; min-height: 2.75rem; background: transparent; border: 0; font-weight: 400; }
 .input-row input::placeholder { color: var(--muted); }
 .composer .action { min-height: calc(2.75rem + 2px); padding-inline: 1.25rem; font-weight: 700; }
-.composer .primary:enabled { background: var(--cyan); color: var(--bg-deep); border-color: var(--cyan); }
-.composer .primary:hover:enabled { background: var(--cyan-hover); }
+
 .composer .cancel { color: var(--amber); border-color: var(--amber); }
 .presets { grid-column: 1 / -1; gap: .4rem; }
 .presets button { font-size: .78rem; text-align: start; color: var(--muted); background: var(--bg); }
@@ -445,64 +431,64 @@ const blocks = computed(() => parseReport(run.value?.report || ''))
 .rail .history-list, .results .pipeline { list-style: none; padding: 0; }
 .history-list li + li { margin-top: .25rem; }
 .history-list button { display: grid; width: 100%; gap: .45rem; padding: .65rem; text-align: start; background: transparent; border-color: transparent; }
-.history-list button[aria-current="true"] { background: var(--cyan-soft); border-inline-start-color: var(--cyan); }
+.history-list button[aria-current="true"] { background: var(--active-bg); border-inline-start-color: var(--accent); }
 .history-topic { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .history-list .metadata { justify-content: space-between; }
 .results, .panel { min-width: 0; }
 .run-head { display: grid; gap: .6rem; margin-bottom: 1rem; }
 .run-head h2 { font-size: clamp(1.15rem, 2vw, 1.6rem); }
 .metadata { column-gap: .7rem; }
-.badge { display: inline-block; background: var(--surface-3); border-radius: .2rem; padding: .1rem .4rem; font: .75rem/1.55 var(--font-mono); }
+.badge { display: inline-block; padding: .1rem .4rem; font: .75rem/1.55 var(--font-mono); }
 .badge.amber, [data-status="cancelled"] { color: var(--amber); }
-[data-status="done"], [data-status="completed"], [data-status="success"] { color: var(--mutsumi-bright); }
-:is([data-status="running"], [data-status="active"], [data-status="planning"], [data-status="researching"], [data-status="verifying"], [data-status="synthesizing"]) { color: var(--cyan); }
-.error, [data-status="error"], [data-status="failed"] { color: var(--red); }
+[data-status="done"], [data-status="completed"], [data-status="success"] { color: var(--success); }
+:is([data-status="running"], [data-status="active"], [data-status="planning"], [data-status="researching"], [data-status="verifying"], [data-status="synthesizing"]) { color: var(--text); }
+.error, [data-status="error"], [data-status="failed"] { color: var(--danger); }
 .workbench p.error { margin-block: .65rem; }
 .pipeline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .4rem; color: var(--muted); }
 .pipeline li { background: var(--surface-2); padding: .7rem; border-top: 2px solid currentColor; }
-.pipeline li:is([data-status="pending"], [data-status="queued"]) { border-color: var(--line-strong); }
+.pipeline li:is([data-status="pending"], [data-status="queued"]) { border-color: var(--line); }
 .pipeline strong { display: block; font: 600 .82rem/1.45 var(--font-mono); color: var(--text); }
 .stage-state { display: flex; align-items: baseline; flex-wrap: wrap; gap: .3rem; margin-top: .4rem; color: inherit; }
-.stage-state i { align-self: center; width: .4rem; height: .4rem; background: currentColor; border-radius: 50%; }
+.stage-state i { align-self: center; width: .4rem; height: .4rem; background: currentColor; }
 .stage-state span { margin-inline-start: auto; color: var(--muted); }
 .pipeline p { margin-top: .5rem; font-size: .8rem; color: var(--muted); white-space: pre-line; }
-.empty { display: grid; justify-items: center; align-content: center; gap: .45rem; min-height: 16rem; margin-top: 1rem; text-align: center; background: radial-gradient(ellipse at center, var(--cyan-soft), transparent 70%); }
-.empty-glyph { color: var(--cyan); font: 2.5rem/1.2 var(--font-mono); }
+.empty { display: grid; justify-items: center; align-content: center; gap: .45rem; min-height: 16rem; margin-top: 1rem; text-align: center; background: var(--surface-2); }
+
 .empty p, .muted, .placeholder { color: var(--muted); }
 .plan { margin-top: 1rem; }
-.plan summary { cursor: pointer; width: fit-content; color: var(--cyan); }
+.plan summary { cursor: pointer; width: fit-content; color: var(--text); }
 .plan p, .plan ul { margin-top: .5rem; }
-.tab-bar { display: flex; margin-top: 1.2rem; gap: .25rem; box-shadow: inset 0 -1px var(--line); }
-.tab-bar button { background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); padding: .65rem .9rem; }
-.tab-bar button[aria-selected="true"] { color: var(--cyan); border-bottom-color: var(--cyan); }
+.tab-bar { display: flex; margin-top: 1.2rem; gap: .25rem; border-bottom: 1px solid var(--line); }
+.tab-bar button { background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--muted); padding: .65rem .9rem; }
+.tab-bar button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
 .panel { padding-block: 1.1rem; }
 .toolbar button, .filters button { font-size: .82rem; }
-.filters button[aria-pressed="true"] { background: var(--cyan-soft); color: var(--cyan); border-color: var(--line-cyan); }
+
 .filters button span { margin-inline-start: .25rem; font-family: var(--font-mono); }
-.feedback { font-size: .83rem; color: var(--mutsumi-bright); }
+.feedback { font-size: .83rem; color: var(--success); }
 .feedback:not(:empty) { margin-top: .55rem; }
-.feedback .jump { color: var(--cyan); border: none; background: transparent; text-decoration: underline; }
+.feedback .jump { color: var(--accent); border: none; background: transparent; text-decoration: underline; }
 .report { margin-top: 1.15rem; max-width: 86ch; line-height: 1.85; }
 .report > * + * { margin-top: .8rem; }
 .report > :is(h2, h3, h4, h5, h6):not(:first-child) { margin-top: 1.6rem; }
 .report p { white-space: pre-line; }
-.report :deep(code) { font: .87em/1.6 var(--font-mono); background: var(--surface-2); color: var(--mutsumi-bright); padding: .08em .3em; }
-.code-block { background: var(--bg-deep); border-inline-start: 2px solid var(--line-strong); }
+.report :deep(code) { font: .87em/1.6 var(--font-mono); background: var(--surface-2); color: var(--text); padding: .08em .3em; }
+.code-block { background: var(--surface-2); border-inline-start: 2px solid var(--line); }
 .code-block figcaption { padding: .4rem .85rem 0; font: .75rem var(--font-mono); color: var(--muted); }
 .code-block pre { overflow-x: auto; margin: 0; padding: .85rem; }
 .code-block pre code { padding: 0; background: transparent; }
 .scroll { max-width: 100%; overflow-x: auto; }
 .workbench table { width: 100%; border-collapse: collapse; font-size: .85rem; }
 .workbench :is(td, th) { padding: .52rem .7rem; min-width: 5rem; text-align: start; vertical-align: top; border-bottom: 1px solid var(--line); }
-.workbench th { color: var(--text-bright); background: var(--surface-2); }
+.workbench th { color: var(--text); background: var(--surface-2); }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: .7rem; margin-top: .9rem; }
-.card { padding: 1rem; background: var(--surface); min-width: 0; }
+.card { border: 1px solid var(--line); padding: 1rem; background: var(--surface); min-width: 0; }
 .card h3, .card p, .card .metadata:not(:first-child):not(:empty) { margin-top: .5rem; }
-.card h3 a { color: var(--text-bright); text-decoration-color: var(--line-strong); }
-.card h3 a span, .source { color: var(--cyan); }
+.card h3 a { color: var(--accent); text-decoration-color: currentColor; }
+.card h3 a span, .source { color: var(--text); }
 .card p { font-size: .88rem; white-space: pre-line; }
 .verdict { margin-bottom: .8rem; }
-.score { padding: .4rem .75rem; background: var(--violet-soft); color: var(--violet); font: .84rem var(--font-mono); }
+.score { padding: .4rem .75rem; background: var(--surface-2); color: var(--muted); font: .84rem var(--font-mono); }
 .score b { font-size: 1.3rem; }
 .check-group { margin-block: 1rem; }
 .check-group ul { margin-top: .3rem; }
@@ -522,10 +508,6 @@ const blocks = computed(() => parseReport(run.value?.report || ''))
   .presets { display: flex; flex-wrap: nowrap; overflow-x: auto; padding: .2rem; }
   .presets button { flex: none; max-width: 86%; }
   .tab-bar button { flex: 1; padding-inline: .25rem; }
-  .wordmark { align-items: flex-start; }
-  .sigil { font-size: 1.75rem; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .workbench button { transition: none; }
+
 }
 </style>

@@ -5,6 +5,24 @@ import { AI_CHARACTERS, AI_CONVERSATION, MUTSUMI, SOCIAL_ASSISTANTS, findAiChara
 import AiRoom from './AiRoom.vue'
 import { FEATURES } from './features/index.js'
 
+const darkTheme = ref(false)
+try {
+  darkTheme.value = localStorage.getItem('lain-theme') === 'dark'
+} catch {}
+
+watch(darkTheme, (dark) => {
+  const root = document.documentElement
+  root.classList.toggle('dark', dark)
+  document.querySelector('meta[name="theme-color"]').content = getComputedStyle(root).getPropertyValue('--bg').trim()
+}, { immediate: true, flush: 'sync' })
+
+function toggleTheme() {
+  darkTheme.value = !darkTheme.value
+  try {
+    localStorage.setItem('lain-theme', darkTheme.value ? 'dark' : 'light')
+  } catch {}
+}
+
 const user = ref(null)
 const users = ref([])
 const privateChats = reactive(new Map())
@@ -73,7 +91,7 @@ const bootSteps = computed(() => {
     return [
       { key: 'wasm', status: 'ok', tag: '[ OK ]', text: 'Rustack.wasm 协议栈已加载 · 加入覆盖网络' },
       { key: 'lease', status: 'ok', tag: '[ OK ]', text: '获得覆盖网络租约', code: s.ip, tail: s.network ? `(${s.network})` : '' },
-      { key: 'tcp', status: 'ok', tag: '[ OK ]', text: 'TCP 链路就绪 →', code: `${s.server}:${s.port}`, tail: '· 三次握手待命', cursor: true },
+      { key: 'tcp', status: 'ok', tag: '[ OK ]', text: 'TCP 链路就绪 →', code: `${s.server}:${s.port}`, tail: '· 三次握手待命' },
     ]
   }
   if (s.state === 'offline') {
@@ -89,7 +107,7 @@ const bootSteps = computed(() => {
     ]
   }
   return [
-    { key: 'join', status: 'active', tag: '[INIT]', text: '加载 Rustack.wasm 并连接覆盖网络中继…', cursor: true },
+    { key: 'join', status: 'active', tag: '[INIT]', text: '加载 Rustack.wasm 并连接覆盖网络中继…' },
   ]
 })
 
@@ -338,32 +356,28 @@ function onComposerKeydown(event) {
   <main v-if="!user" class="auth-layout">
     <section class="auth-panel" aria-labelledby="auth-title">
       <div class="auth-header">
-        <div class="app-mark" aria-hidden="true">#</div>
         <div class="auth-title-group">
-          <div class="auth-kicker">
-            <span>LAYER 07</span>
-            <span class="auth-kicker-tag">RUSTACK OVERLAY</span>
-          </div>
-          <h1 id="auth-title">WIRED // lain</h1>
+          <div class="eyebrow">Rustack Overlay</div>
+          <h1 id="auth-title">Wired <i>lain</i></h1>
         </div>
+        <button type="button" class="theme-toggle" aria-label="深色主题" :aria-pressed="darkTheme" @click="toggleTheme">{{ darkTheme ? '浅色' : '深色' }}</button>
       </div>
-      <p class="auth-intro">{{ registering ? '注册新的覆盖网络接入凭证' : '验证身份以接入覆盖网络聊天室' }}</p>
+      <p class="auth-intro">{{ registering ? '创建覆盖网络账号' : '登录覆盖网络聊天室' }}</p>
       <div class="boot-terminal" :class="'overlay-' + overlay.state" role="status" aria-live="polite">
         <div class="boot-terminal-bar">
-          <span>OVERLAY::BOOT_SEQ</span>
+          <span>覆盖网络启动记录</span>
           <span class="boot-terminal-state">
-            <span class="status-dot" :class="{ pulse: overlay.state === 'online' }" aria-hidden="true"></span>
+            <span class="status-dot" aria-hidden="true"></span>
             {{ overlay.state === 'online' ? 'ONLINE' : overlay.state === 'offline' ? 'OFFLINE' : overlay.state === 'error' ? 'ERROR' : 'LINKING' }}
           </span>
         </div>
         <ol class="boot-lines">
-          <li v-for="(step, idx) in bootSteps" :key="step.key" class="boot-line" :class="['step-' + step.status, 'boot-step-' + idx]">
+          <li v-for="step in bootSteps" :key="step.key" class="boot-line" :class="'step-' + step.status">
             <span class="boot-line-tag" aria-hidden="true">{{ step.tag }}</span>
             <span>
               {{ step.text }}
               <code v-if="step.code">{{ step.code }}</code>
               <template v-if="step.tail"> {{ step.tail }}</template>
-              <span v-if="step.cursor" class="boot-cursor" aria-hidden="true"></span>
             </span>
           </li>
         </ol>
@@ -452,7 +466,7 @@ function onComposerKeydown(event) {
           >
             <span class="nav-icon character-icon" aria-hidden="true">{{ character.icon }}</span>
             <span class="nav-name">{{ character.name }}</span>
-            <span class="bot-badge">AI</span>
+            <span class="tag">AI</span>
           </button>
         </section>
 
@@ -487,7 +501,7 @@ function onComposerKeydown(event) {
               v-for="peer in onlinePeers" :key="peer.id" class="nav-row online-user" type="button"
               @click="selected = rememberPrivateChat(peer); drawerOpen = false"
             >
-              <span class="status-dot pulse" aria-hidden="true"></span>
+              <span class="status-dot" aria-hidden="true"></span>
               <span class="nav-name">{{ peer.name }}</span>
             </button>
           </TransitionGroup>
@@ -501,6 +515,7 @@ function onComposerKeydown(event) {
           <div class="profile-name" :title="user.name">{{ user.name }}</div>
           <div v-if="overlay.ip" class="profile-meta" title="本机在覆盖网络中的地址">{{ overlay.ip }} · Rustack</div>
         </div>
+        <button type="button" class="theme-toggle" aria-label="深色主题" :aria-pressed="darkTheme" @click="toggleTheme">{{ darkTheme ? '浅色' : '深色' }}</button>
         <button type="button" class="logout-button" @click="logout">退出</button>
       </div>
     </aside>
@@ -519,7 +534,7 @@ function onComposerKeydown(event) {
           <h1 id="conversation-title">{{ activeChat.name }}</h1>
         </div>
         <span v-if="activeChat.peer" class="connection-status">
-          <span class="status-dot" :class="{ offline: !peerOnline, pulse: peerOnline }" aria-hidden="true"></span>
+          <span class="status-dot" :class="{ offline: !peerOnline }" aria-hidden="true"></span>
           {{ isBotChat ? 'AI 角色 · 常驻' : peerOnline ? '在线' : '离线' }}
         </span>
         <template v-else>
@@ -531,7 +546,7 @@ function onComposerKeydown(event) {
             <span class="consent-count">{{ consentNames.length }}/{{ users.length }}</span>
           </button>
           <span class="connection-status">
-            <span class="status-dot pulse" aria-hidden="true"></span>{{ users.length }} 人在线
+            <span class="status-dot" aria-hidden="true"></span>{{ users.length }} 人在线
           </span>
         </template>
       </header>
@@ -549,7 +564,7 @@ function onComposerKeydown(event) {
           <div class="message-content">
             <header class="message-meta">
               <span class="message-author">{{ message.sender.name }}</span>
-              <span v-if="message.sender.bot" class="bot-badge">AI</span>
+              <span v-if="message.sender.bot" class="tag">AI</span>
               <time :datetime="message.sentAt">{{ timeFormat.format(new Date(message.sentAt)) }}</time>
             </header>
             <p>{{ message.text }}</p>
@@ -565,7 +580,7 @@ function onComposerKeydown(event) {
                   <div class="tool-head">
                     <code>{{ step.name }}</code>
                     <span class="tool-status">{{ step.status === 'ok' ? '成功' : '失败' }}</span>
-                    <span v-if="step.origin === 'server'" class="tool-origin">服务端代发</span>
+                    <span v-if="step.origin === 'server'" class="tag">服务端代发</span>
                     <span class="tool-ms">{{ step.ms }} ms</span>
                   </div>
                   <div class="tool-io"><span>参数</span><pre>{{ formatArgs(step.arguments) }}</pre></div>
@@ -579,7 +594,6 @@ function onComposerKeydown(event) {
 
       <form class="composer" @submit.prevent="sendMessage">
         <p v-if="activeRun" role="status" class="agent-typing">
-          <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>
           {{ activeRun.characterName || 'AI' }}正在回复（{{ activeRun.requestedBy }} 触发）
           <template v-if="activeRun.steps.length"> · 已调用 {{ activeRun.steps.map((step) => step.name).join(' → ') }}</template>
         </p>

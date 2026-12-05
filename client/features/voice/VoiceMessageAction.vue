@@ -44,26 +44,10 @@ function onToggleSpeak() {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  border: 1px solid var(--line, #dce3ee);
-  border-radius: 5px;
   padding: 2px 8px;
-  background: transparent;
-  color: var(--muted, #566477);
+  color: var(--muted);
   font-size: 12px;
   line-height: 1.5;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-
-.voice-speak-btn:hover:not(:disabled) {
-  background: var(--selection, #e3ecfb);
-  color: var(--text, #222d3c);
-  border-color: var(--blue, #315eb0);
-}
-
-.voice-speak-btn.voice-speaking {
-  background: #e5efe6;
-  color: #2f6a3f;
-  border-color: #9dc2a5;
 }
 
 .voice-speak-icon {

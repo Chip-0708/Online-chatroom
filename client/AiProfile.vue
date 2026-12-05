@@ -12,7 +12,7 @@ defineEmits(['remove'])
 
 <template>
   <fieldset class="ai-profile">
-    <legend>{{ heading }}</legend>
+    <legend class="eyebrow">{{ heading }}</legend>
     <button v-if="removable" type="button" class="ai-text-button profile-remove" @click="$emit('remove')">
       移除
     </button>

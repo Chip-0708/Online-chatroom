@@ -17,7 +17,7 @@ const model = computed(() => props.providers.find((item) => item.id === props.no
         <strong>{{ node.profile.name }}</strong>
         <span>{{ node.stage === 'plan' ? '主持分工' : node.stage === 'summary' ? '主持汇总' : node.profile.role }}</span>
       </div>
-      <span class="ai-badge" :data-status="node.status">{{ status[node.status] }}</span>
+      <span class="ai-badge tag" :data-status="node.status">{{ status[node.status] }}</span>
     </header>
     <p class="ai-node-model" :title="model?.model">{{ model?.name ?? node.profile.provider }}</p>
     <p v-if="node.assignment" class="ai-assignment">{{ node.assignment }}</p>

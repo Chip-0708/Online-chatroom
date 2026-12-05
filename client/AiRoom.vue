@@ -176,7 +176,6 @@ function composerKey(event) {
 <template>
   <section class="ai-room" aria-labelledby="ai-room-title">
     <header class="ai-room-header">
-      <div class="ai-room-icon" aria-hidden="true">✦</div>
       <h1 id="ai-room-title">多 AI 协作室</h1>
       <button class="ai-secondary-button" type="button" :disabled="!team" @click="openEditor">成员设置</button>
     </header>
@@ -189,13 +188,12 @@ function composerKey(event) {
         <div class="ai-roster" aria-label="当前协作成员">
           <button v-for="(profile, index) in [team.host, ...team.experts]" :key="index" type="button"
             class="ai-person" :title="profile.bio || profile.role" @click="openEditor">
-            <span :data-color="index % 4" class="ai-person-avatar" aria-hidden="true">{{ profile.name[0] }}</span>
+            <span class="ai-person-avatar" aria-hidden="true">{{ profile.name[0] }}</span>
             <span><strong>{{ profile.name }}</strong><small>{{ profile.role }}</small></span>
           </button>
         </div>
 
         <div v-if="!current" class="ai-empty">
-          <div class="ai-empty-icon" aria-hidden="true">✳</div>
           <h2>让多个 AI 一起解题</h2>
           <p>主持人拆解任务，专家从各自角度并行回答，最后汇总。</p>
           <button type="button" class="ai-example" @click="question = '我们有四名组员、两周时间，请为计算机网络课程的多人聊天室设计任务分工、依赖和验收计划。'; composer?.focus()">
@@ -216,7 +214,7 @@ function composerKey(event) {
           <div class="ai-question">
             <div class="ai-question-meta"><strong>{{ current.previousRunId ? '追问' : '你的问题' }}</strong>
               <button v-if="summaryReady" type="button" class="ai-text-button ai-summary-link" @click="goToSummary">查看汇总 ↓</button>
-              <span class="ai-badge" :data-status="current.status" role="status">{{ statusNames[current.status] }}</span>
+              <span class="ai-badge tag" :data-status="current.status" role="status">{{ statusNames[current.status] }}</span>
             </div>
             <p>{{ current.question }}</p>
           </div>

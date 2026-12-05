@@ -515,29 +515,13 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  border: 1px solid var(--line, #cbd4e1);
-  border-radius: 5px;
   padding: 4px 8px;
-  background: transparent;
-  color: var(--text, #222d3c);
   font-size: 12px;
   font-weight: 600;
   line-height: 1.3;
   user-select: none;
   -webkit-user-select: none;
   touch-action: none;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-
-.voice-ptt-btn:hover:not(:disabled) {
-  background: var(--selection, #e3ecfb);
-  border-color: var(--blue, #315eb0);
-}
-
-.voice-ptt-btn.voice-recording {
-  background: #fdecec;
-  border-color: #d64545;
-  color: #a52b36;
 }
 
 .voice-ptt-btn.voice-busy {
@@ -547,13 +531,12 @@ onUnmounted(() => {
 .voice-ptt-dot {
   width: 7px;
   height: 7px;
-  border-radius: 50%;
   background: currentColor;
   opacity: 0.55;
 }
 
 .voice-ptt-btn.voice-recording .voice-ptt-dot {
-  background: #d64545;
+  background: currentColor;
   opacity: 1;
 }
 
@@ -562,14 +545,14 @@ onUnmounted(() => {
   align-items: center;
   gap: 4px;
   font-size: 12px;
-  color: var(--muted, #566477);
+  color: var(--muted);
   cursor: pointer;
   user-select: none;
 }
 
 .voice-autoread input {
   margin: 0;
-  accent-color: var(--green, #287956);
+  accent-color: var(--success);
 }
 
 .voice-autoread-disabled {
@@ -579,11 +562,11 @@ onUnmounted(() => {
 
 .voice-status {
   font-size: 11px;
-  color: var(--muted, #566477);
+  color: var(--muted);
 }
 
 .voice-error {
-  color: #a52b36;
+  color: var(--danger);
 }
 
 .voice-muted {

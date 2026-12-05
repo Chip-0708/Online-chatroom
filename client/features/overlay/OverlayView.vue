@@ -6,6 +6,7 @@ import {
   GATEWAY_IP,
   PACKET_COLORS,
   PACKET_LEGEND,
+  PACKET_INKS,
   classifyNode,
   classifyPacket,
   formatNodeLabel,
@@ -40,7 +41,7 @@ let stageWidth = 640
 let stageHeight = 460
 let dpr = 1
 
-const activePackets = []       // { fromX, fromY, midX, midY, toX, toY, twoHop, color, tag, category, start, duration, radius }
+const activePackets = []       // { fromX, fromY, midX, midY, toX, toY, twoHop, tag, category, start, duration, radius }
 const dropFlashes = []         // { reason, start, duration }
 const ghostNodes = new Map()   // ip -> { ip, role, displayName, x, y, until }
 const recentRates = []         // { at, count }
@@ -172,7 +173,6 @@ function enqueuePackets(batch) {
         toX: centerX,
         toY: centerY,
         twoHop: false,
-        color: info.color,
         tag: info.tag,
         category: 'drop',
         start: now + jitter,
@@ -202,7 +202,6 @@ function enqueuePackets(batch) {
         toX: to.x,
         toY: to.y,
         twoHop: false,
-        color: info.color,
         tag: 'ICMP',
         category: 'icmp',
         start: now + jitter,
@@ -229,7 +228,6 @@ function enqueuePackets(batch) {
       toX: to.x,
       toY: to.y,
       twoHop: true,
-      color: info.color,
       tag: info.tag,
       category: info.category,
       start: now + jitter,
@@ -298,11 +296,6 @@ function resizeCanvas() {
   recomputeLayout()
 }
 
-// 绘制不同形状的节点：
-//   relay:   六边形
-//   server:  圆角矩形
-//   agent:   菱形
-//   browser: 圆形
 function drawHexagon(ctx, x, y, r) {
   ctx.beginPath()
   for (let i = 0; i < 6; i += 1) {
@@ -312,22 +305,6 @@ function drawHexagon(ctx, x, y, r) {
     if (i === 0) ctx.moveTo(px, py)
     else ctx.lineTo(px, py)
   }
-  ctx.closePath()
-}
-
-function drawRoundedRect(ctx, x, y, w, h, r) {
-  const left = x - w / 2
-  const top = y - h / 2
-  ctx.beginPath()
-  ctx.moveTo(left + r, top)
-  ctx.lineTo(left + w - r, top)
-  ctx.quadraticCurveTo(left + w, top, left + w, top + r)
-  ctx.lineTo(left + w, top + h - r)
-  ctx.quadraticCurveTo(left + w, top + h, left + w - r, top + h)
-  ctx.lineTo(left + r, top + h)
-  ctx.quadraticCurveTo(left, top + h, left, top + h - r)
-  ctx.lineTo(left, top + r)
-  ctx.quadraticCurveTo(left, top, left + r, top)
   ctx.closePath()
 }
 
@@ -342,13 +319,30 @@ function drawDiamond(ctx, x, y, r) {
 
 function drawNodeShape(ctx, role, x, y, radius) {
   if (role === 'server') {
-    drawRoundedRect(ctx, x, y, radius * 2.15, radius * 1.55, 7)
+    ctx.beginPath()
+    ctx.rect(x - radius, y - radius * 0.75, 2 * radius, 1.5 * radius)
   } else if (role === 'agent') {
     drawDiamond(ctx, x, y, radius * 1.25)
   } else {
     ctx.beginPath()
     ctx.arc(x, y, radius, 0, Math.PI * 2)
   }
+}
+
+let canvasTheme
+let canvasInk
+
+function readCanvasInk() {
+  const root = document.documentElement
+  const dark = root.classList.contains('dark')
+  if (canvasTheme !== dark) {
+    const style = getComputedStyle(root)
+    const tokens = ['bg', 'surface', 'text', 'muted', 'line', 'accent', 'success', 'danger', 'font-body', 'font-mono']
+    canvasInk = Object.fromEntries(tokens.map(token => [token, style.getPropertyValue(`--${token}`).trim()]))
+    canvasInk.packets = Object.fromEntries(Object.entries(PACKET_INKS).map(([category, token]) => [category, style.getPropertyValue(token).trim()]))
+    canvasTheme = dark
+  }
+  return canvasInk
 }
 
 function drawFrame(now) {
@@ -360,32 +354,9 @@ function drawFrame(now) {
   ctx.save()
   ctx.scale(dpr, dpr)
 
-  // 背景与轻网格
-  ctx.fillStyle = '#0b1120'
+  const ink = readCanvasInk()
+  ctx.fillStyle = ink.bg
   ctx.fillRect(0, 0, stageWidth, stageHeight)
-
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)'
-  ctx.lineWidth = 1
-  const grid = 32
-  ctx.beginPath()
-  for (let x = (centerX % grid); x < stageWidth; x += grid) {
-    ctx.moveTo(x, 0)
-    ctx.lineTo(x, stageHeight)
-  }
-  for (let y = (centerY % grid); y < stageHeight; y += grid) {
-    ctx.moveTo(0, y)
-    ctx.lineTo(stageWidth, y)
-  }
-  ctx.stroke()
-
-  // 轨道参考环
-  ctx.beginPath()
-  ctx.arc(centerX, centerY, orbitRadius, 0, Math.PI * 2)
-  ctx.strokeStyle = 'rgba(99, 102, 241, 0.16)'
-  ctx.setLineDash([4, 6])
-  ctx.lineWidth = 1.2
-  ctx.stroke()
-  ctx.setLineDash([])
 
   // 清理过期残影
   for (const [ip, ghost] of ghostNodes.entries()) {
@@ -400,21 +371,21 @@ function drawFrame(now) {
     ctx.beginPath()
     ctx.moveTo(centerX, centerY)
     ctx.lineTo(ghost.x, ghost.y)
-    ctx.strokeStyle = 'rgba(239, 68, 68, 0.55)'
+    ctx.strokeStyle = ink.danger
     ctx.setLineDash([5, 5])
     ctx.lineWidth = 1.4
     ctx.stroke()
     ctx.setLineDash([])
 
     drawNodeShape(ctx, ghost.role, ghost.x, ghost.y, 17)
-    ctx.fillStyle = 'rgba(239, 68, 68, 0.18)'
+    ctx.fillStyle = ink.surface
     ctx.fill()
-    ctx.strokeStyle = '#ef4444'
+    ctx.strokeStyle = ink.danger
     ctx.lineWidth = 1.6
     ctx.stroke()
 
-    ctx.fillStyle = '#fca5a5'
-    ctx.font = '11px ui-monospace, Consolas, monospace'
+    ctx.fillStyle = ink.danger
+    ctx.font = `11px ${ink['font-mono']}`
     ctx.textAlign = 'center'
     ctx.fillText(`${ghost.ip} 已断开`, ghost.x, ghost.y + 32)
     ctx.restore()
@@ -426,14 +397,8 @@ function drawFrame(now) {
     ctx.beginPath()
     ctx.moveTo(centerX, centerY)
     ctx.lineTo(node.x, node.y)
-    ctx.strokeStyle = isSelf
-      ? 'rgba(56, 189, 248, 0.6)'
-      : node.role === 'server'
-        ? 'rgba(129, 140, 248, 0.45)'
-        : node.role === 'agent'
-          ? 'rgba(192, 132, 252, 0.45)'
-          : 'rgba(148, 163, 184, 0.32)'
-    ctx.lineWidth = isSelf ? 2 : 1.4
+    ctx.strokeStyle = isSelf ? ink.accent : ink.line
+    ctx.lineWidth = 1
     ctx.stroke()
   }
 
@@ -465,26 +430,17 @@ function drawFrame(now) {
       y = p.fromY + (p.toY - p.fromY) * progress
     }
 
-    // ICMP 带有脉冲尾迹，更醒目
-    if (p.category === 'icmp') {
-      const pulse = 1 + Math.sin(progress * Math.PI * 6) * 0.25
-      ctx.beginPath()
-      ctx.arc(x, y, p.radius * 2.1 * pulse, 0, Math.PI * 2)
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.24)'
-      ctx.fill()
-    }
-
     ctx.beginPath()
     ctx.arc(x, y, p.radius, 0, Math.PI * 2)
-    ctx.fillStyle = p.color
+    ctx.fillStyle = ink.packets[p.category]
     ctx.fill()
-    ctx.strokeStyle = '#0b1120'
+    ctx.strokeStyle = ink.bg
     ctx.lineWidth = 1
     ctx.stroke()
 
     if (p.category === 'icmp' || p.category === 'syn' || p.category === 'fin' || p.category === 'rst') {
-      ctx.fillStyle = p.color
-      ctx.font = '600 10px ui-monospace, Consolas, monospace'
+      ctx.fillStyle = ink.packets[p.category]
+      ctx.font = `600 10px ${ink['font-mono']}`
       ctx.textAlign = 'center'
       ctx.fillText(p.tag, x, y - p.radius - 5)
     }
@@ -498,56 +454,45 @@ function drawFrame(now) {
     if (elapsed >= f.duration) {
       dropFlashes.splice(i, 1)
     } else if (elapsed >= 0) {
-      activeDrops.push({ ...f, progress: elapsed / f.duration })
+      activeDrops.push(f)
     }
   }
 
   const flashing = activeDrops.length > 0
-  if (flashing) {
-    const latest = activeDrops[activeDrops.length - 1]
-    const ringRadius = 30 + latest.progress * 30
-    const alpha = Math.max(0, 1 - latest.progress)
-    ctx.beginPath()
-    ctx.arc(centerX, centerY, ringRadius, 0, Math.PI * 2)
-    ctx.strokeStyle = `rgba(244, 63, 94, ${alpha.toFixed(2)})`
-    ctx.lineWidth = 2.6
-    ctx.stroke()
-  }
-
   drawHexagon(ctx, centerX, centerY, 29)
-  ctx.fillStyle = flashing ? 'rgba(244, 63, 94, 0.28)' : '#1e293b'
+  ctx.fillStyle = ink.surface
   ctx.fill()
-  ctx.strokeStyle = flashing ? '#f43f5e' : '#38bdf8'
-  ctx.lineWidth = flashing ? 2.6 : 2
+  ctx.strokeStyle = flashing ? ink.danger : ink.text
+  ctx.lineWidth = flashing ? 2 : 1
   ctx.stroke()
 
-  ctx.fillStyle = '#f8fafc'
-  ctx.font = '600 12px "Segoe UI", "Microsoft YaHei UI", sans-serif'
+  ctx.fillStyle = ink.text
+  ctx.font = `600 12px ${ink['font-body']}`
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   ctx.fillText('中继', centerX, centerY - 5)
-  ctx.fillStyle = '#94a3b8'
-  ctx.font = '10px ui-monospace, Consolas, monospace'
+  ctx.fillStyle = ink.muted
+  ctx.font = `10px ${ink['font-mono']}`
   ctx.fillText(GATEWAY_IP, centerX, centerY + 9)
 
   // 若有被丢弃的包，在中继上方醒目标注原因
   if (flashing) {
     const latest = activeDrops[activeDrops.length - 1]
     const label = `DROP: ${latest.reason}`
-    ctx.font = '600 11px ui-monospace, Consolas, monospace'
+    ctx.font = `600 11px ${ink['font-mono']}`
     const textW = ctx.measureText(label).width
     const boxW = textW + 14
     const boxH = 20
-    const boxY = centerY - 46 - latest.progress * 12
+    const boxY = centerY - 46
     ctx.save()
-    ctx.globalAlpha = Math.max(0.15, 1 - latest.progress * 0.85)
-    drawRoundedRect(ctx, centerX, boxY, boxW, boxH, 5)
-    ctx.fillStyle = 'rgba(136, 19, 55, 0.92)'
+    ctx.beginPath()
+    ctx.rect(centerX - boxW / 2, boxY - boxH / 2, boxW, boxH)
+    ctx.fillStyle = ink.surface
     ctx.fill()
-    ctx.strokeStyle = '#fb7185'
+    ctx.strokeStyle = ink.danger
     ctx.lineWidth = 1.2
     ctx.stroke()
-    ctx.fillStyle = '#ffe4e6'
+    ctx.fillStyle = ink.danger
     ctx.textBaseline = 'middle'
     ctx.fillText(label, centerX, boxY)
     ctx.restore()
@@ -558,36 +503,16 @@ function drawFrame(now) {
     const isSelf = node.ip === selfIp.value
     const radius = node.role === 'server' ? 20 : 17
 
-    if (isSelf) {
-      const glow = 24 + Math.sin(now / 360) * 3
-      ctx.beginPath()
-      ctx.arc(node.x, node.y, glow, 0, Math.PI * 2)
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)'
-      ctx.lineWidth = 2
-      ctx.stroke()
-    }
-
     drawNodeShape(ctx, node.role, node.x, node.y, radius)
-    if (isSelf) {
-      ctx.fillStyle = 'rgba(14, 116, 144, 0.45)'
-      ctx.strokeStyle = '#38bdf8'
-    } else if (node.role === 'server') {
-      ctx.fillStyle = 'rgba(67, 56, 202, 0.35)'
-      ctx.strokeStyle = '#818cf8'
-    } else if (node.role === 'agent') {
-      ctx.fillStyle = 'rgba(126, 34, 206, 0.35)'
-      ctx.strokeStyle = '#c084fc'
-    } else {
-      ctx.fillStyle = 'rgba(30, 41, 59, 0.88)'
-      ctx.strokeStyle = '#94a3b8'
-    }
+    ctx.fillStyle = ink.surface
+    ctx.strokeStyle = isSelf ? ink.accent : node.role === 'agent' ? ink.success : ink.text
     ctx.fill()
-    ctx.lineWidth = isSelf ? 2.4 : 1.7
+    ctx.lineWidth = isSelf ? 2 : 1
     ctx.stroke()
 
     // 节点内符号
-    ctx.fillStyle = '#f8fafc'
-    ctx.font = '600 12px "Segoe UI", sans-serif'
+    ctx.fillStyle = ink.text
+    ctx.font = `600 12px ${ink['font-body']}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     const glyph = node.role === 'server' ? 'S' : node.role === 'agent' ? 'A' : isSelf ? '我' : 'B'
@@ -595,11 +520,11 @@ function drawFrame(now) {
 
     // 节点名称与 IP 标签
     const labelY = node.y + (node.y < centerY ? -radius - 20 : radius + 16)
-    ctx.fillStyle = isSelf ? '#7dd3fc' : '#e2e8f0'
-    ctx.font = '600 12px "Segoe UI", "Microsoft YaHei UI", sans-serif'
+    ctx.fillStyle = isSelf ? ink.accent : ink.text
+    ctx.font = `600 12px ${ink['font-body']}`
     ctx.fillText(isSelf ? `${node.displayName}（本机）` : node.displayName, node.x, labelY)
-    ctx.fillStyle = '#94a3b8'
-    ctx.font = '11px ui-monospace, Consolas, monospace'
+    ctx.fillStyle = ink.muted
+    ctx.font = `11px ${ink['font-mono']}`
     ctx.fillText(node.ip, node.x, labelY + 14)
   }
 
@@ -663,7 +588,6 @@ onUnmounted(() => {
   <section class="overlay-view" aria-label="覆盖网络实时拓扑">
     <header class="overlay-header">
       <div class="overlay-heading">
-        <span class="overlay-mark" aria-hidden="true">◎</span>
         <div>
           <h1>覆盖网络实时拓扑</h1>
           <p class="overlay-sub">
@@ -672,7 +596,7 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="overlay-status">
-        <span class="stream-badge" :class="streamState">
+        <span class="stream-badge tag" :class="streamState">
           <span class="stream-dot" aria-hidden="true"></span>
           {{ streamState === 'open' ? 'SSE 实时流已连接' : streamState === 'connecting' ? '正在连接 SSE…' : 'SSE 已断开' }}
         </span>
@@ -705,7 +629,7 @@ onUnmounted(() => {
         <div class="stat-cards">
           <div class="stat-card">
             <div class="stat-label">每秒包数</div>
-            <div class="stat-value accent">{{ pps }}</div>
+            <div class="stat-value">{{ pps }}</div>
             <div class="stat-unit">pkt/s</div>
           </div>
           <div class="stat-card">
@@ -741,7 +665,7 @@ onUnmounted(() => {
           <h2>在线节点 ({{ sortedNodes.length }})</h2>
           <ul class="node-list">
             <li v-for="node in sortedNodes" :key="node.ip" :class="{ self: node.isSelf }">
-              <span class="node-role" :class="node.role">
+              <span class="node-role tag" :class="node.role">
                 {{ node.role === 'server' ? '服务端' : node.role === 'agent' ? 'Agent' : '浏览器' }}
               </span>
               <span class="node-title">
@@ -773,8 +697,8 @@ onUnmounted(() => {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: #0b1120;
-  color: #e2e8f0;
+  background: var(--bg);
+  color: var(--text);
 }
 
 .overlay-header {
@@ -782,10 +706,11 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
-  padding: 12px 18px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
-  background: #0f172a;
+  padding: 1.3rem var(--gutter);
+  border-bottom: 1px solid var(--line);
+  background: var(--sidebar);
 }
 
 .overlay-heading {
@@ -795,30 +720,17 @@ onUnmounted(() => {
   min-width: 0;
 }
 
-.overlay-mark {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: rgba(56, 189, 248, 0.14);
-  border: 1px solid rgba(56, 189, 248, 0.4);
-  color: #38bdf8;
-  font-size: 16px;
-}
-
 .overlay-heading h1 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: #f8fafc;
+  font: 500 clamp(1.5rem, 3vw, 2.4rem)/1.2 var(--font-book);
+  color: var(--text);
 }
 
 .overlay-sub {
   margin: 2px 0 0;
   font-size: 12px;
-  color: #94a3b8;
-  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color: var(--muted);
+  font-family: var(--font-mono);
 }
 
 .stream-badge {
@@ -826,27 +738,20 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  border-radius: 999px;
   font-size: 12px;
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  background: rgba(30, 41, 59, 0.7);
-  color: #cbd5e1;
 }
 
 .stream-badge.open {
-  border-color: rgba(34, 197, 94, 0.45);
-  color: #86efac;
+  color: var(--success);
 }
 
 .stream-badge.error {
-  border-color: rgba(239, 68, 68, 0.5);
-  color: #fca5a5;
+  color: var(--danger);
 }
 
 .stream-dot {
   width: 7px;
   height: 7px;
-  border-radius: 50%;
   background: currentColor;
 }
 
@@ -868,12 +773,14 @@ onUnmounted(() => {
 .overlay-stage {
   flex: 1;
   position: relative;
-  min-height: 280px;
+  min-height: 0;
   overflow: hidden;
 }
 
 .overlay-canvas {
   display: block;
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
 }
@@ -886,10 +793,10 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 10px 18px;
   padding: 10px 16px;
-  border-top: 1px solid rgba(148, 163, 184, 0.15);
-  background: #0f172a;
+  border-top: 1px solid var(--line);
+  background: var(--sidebar);
   font-size: 12px;
-  color: #cbd5e1;
+  color: var(--text);
 }
 
 .legend-group {
@@ -908,40 +815,39 @@ onUnmounted(() => {
 .legend-swatch {
   width: 9px;
   height: 9px;
-  border-radius: 50%;
 }
 
 .shape-icon {
   display: inline-block;
   width: 10px;
   height: 10px;
-  border: 1.5px solid #94a3b8;
+  border: 1.5px solid var(--muted);
 }
 
 .shape-hex {
-  border-color: #38bdf8;
   clip-path: polygon(25% 5%, 75% 5%, 100% 50%, 75% 95%, 25% 95%, 0 50%);
-  background: rgba(56, 189, 248, 0.35);
+  background: var(--text);
   border: 0;
 }
 
 .shape-rect {
-  border-color: #818cf8;
-  border-radius: 2px;
+  border-color: var(--text);
 }
 
 .shape-diamond {
-  border-color: #c084fc;
+  border-color: var(--success);
   transform: rotate(45deg) scale(0.8);
 }
 
 .shape-circle {
-  border-radius: 50%;
+  border: 0;
+  background: var(--muted);
+  clip-path: circle(48%);
 }
 
 .overlay-sidebar {
-  border-left: 1px solid rgba(148, 163, 184, 0.16);
-  background: #0f172a;
+  border-left: 1px solid var(--line);
+  background: var(--sidebar);
   padding: 14px;
   overflow-y: auto;
   display: flex;
@@ -956,39 +862,38 @@ onUnmounted(() => {
 }
 
 .stat-card {
-  background: rgba(30, 41, 59, 0.72);
-  border: 1px solid rgba(148, 163, 184, 0.15);
-  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
   padding: 10px;
 }
 
 .stat-label {
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--muted);
 }
 
 .stat-value {
   margin-top: 4px;
   font-size: 20px;
   font-weight: 700;
-  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  color: #f8fafc;
+  font-family: var(--font-mono);
+  color: var(--text);
 }
 
-.stat-value.accent { color: #38bdf8; }
-.stat-value.danger { color: #f87171; }
-.stat-value.warn { color: #fbbf24; }
+
+.stat-value.danger { color: var(--danger); }
+.stat-value.warn { color: var(--amber); }
 
 .stat-unit {
   font-size: 10px;
-  color: #64748b;
+  color: var(--muted);
 }
 
 .side-block h2 {
   margin: 0 0 8px;
   font-size: 12px;
   font-weight: 600;
-  color: #94a3b8;
+  color: var(--muted);
   letter-spacing: 0.03em;
 }
 
@@ -1009,28 +914,27 @@ onUnmounted(() => {
   justify-content: space-between;
   font-size: 12px;
   padding: 5px 8px;
-  border-radius: 6px;
-  background: rgba(30, 41, 59, 0.45);
+  background: var(--surface-2);
 }
 
 .drop-name {
-  color: #cbd5e1;
+  color: var(--text);
 }
 
 .drop-count {
-  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  color: #64748b;
+  font-family: var(--font-mono);
+  color: var(--muted);
   font-weight: 600;
 }
 
 .drop-count.nonzero {
-  color: #fb7185;
+  color: var(--danger);
 }
 
 .overflow-note {
   margin: 8px 0 0;
   font-size: 11px;
-  color: #fbbf24;
+  color: var(--amber);
 }
 
 .node-list li {
@@ -1039,44 +943,39 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   padding: 6px 8px;
-  border-radius: 6px;
-  background: rgba(30, 41, 59, 0.45);
+  background: var(--surface-2);
   border: 1px solid transparent;
   font-size: 12px;
 }
 
 .node-list li.self {
-  border-color: rgba(56, 189, 248, 0.45);
-  background: rgba(14, 116, 144, 0.22);
+  border-inline-start-color: var(--accent);
+  background: var(--active-bg);
 }
 
 .node-role {
   font-size: 10px;
   padding: 2px 5px;
-  border-radius: 4px;
-  background: rgba(148, 163, 184, 0.2);
-  color: #cbd5e1;
 }
 
-.node-role.server { background: rgba(99, 102, 241, 0.25); color: #a5b4fc; }
-.node-role.agent { background: rgba(168, 85, 247, 0.25); color: #d8b4fe; }
+.node-role.agent { color: var(--success); }
 
 .node-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #e2e8f0;
+  color: var(--text);
 }
 
 .node-title em {
   font-style: normal;
-  color: #38bdf8;
+  color: var(--accent);
 }
 
 .node-ip-tag {
-  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--muted);
 }
 
 .event-list li {
@@ -1084,15 +983,14 @@ onUnmounted(() => {
   align-items: center;
   gap: 7px;
   font-size: 11px;
-  color: #cbd5e1;
-  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color: var(--text);
+  font-family: var(--font-mono);
 }
 
 .event-dot {
   flex: none;
   width: 6px;
   height: 6px;
-  border-radius: 50%;
 }
 
 .event-text {
@@ -1104,13 +1002,15 @@ onUnmounted(() => {
 @media (max-width: 900px) {
   .overlay-body {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(260px, 1fr) auto;
+    grid-template-rows: auto auto;
     overflow-y: auto;
   }
 
+  .overlay-stage { flex: none; height: max(300px, 46vh); }
+
   .overlay-sidebar {
     border-left: 0;
-    border-top: 1px solid rgba(148, 163, 184, 0.16);
+    border-top: 1px solid var(--line);
     overflow-y: visible;
   }
 }

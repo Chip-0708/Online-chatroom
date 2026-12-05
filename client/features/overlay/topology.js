@@ -19,15 +19,19 @@ export const DROP_REASON_SHORT = {
   unreachable: 'unreachable',
 }
 
-export const PACKET_COLORS = {
-  syn: '#22c55e',     // SYN 绿色
-  data: '#3b82f6',    // 带数据段 蓝色
-  ack: '#94a3b8',     // 纯 ACK 灰色
-  fin: '#f97316',     // FIN 橙色
-  rst: '#ef4444',     // RST 红色
-  icmp: '#ef4444',    // ICMP 红色
-  drop: '#f43f5e',    // 被丢弃 亮红闪烁
+export const PACKET_INKS = {
+  syn: '--success',
+  data: '--accent',
+  ack: '--muted',
+  fin: '--amber',
+  rst: '--danger',
+  icmp: '--danger',
+  drop: '--danger',
 }
+
+export const PACKET_COLORS = Object.fromEntries(
+  Object.entries(PACKET_INKS).map(([category, ink]) => [category, `var(${ink})`]),
+)
 
 export const PACKET_LEGEND = [
   { key: 'syn', label: 'SYN', color: PACKET_COLORS.syn },
