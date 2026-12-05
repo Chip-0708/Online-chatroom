@@ -1,0 +1,23 @@
+[Unit]
+Description=lain.candlest.cc bt server ops Agent node
+After=network-online.target lain.service
+Wants=network-online.target
+
+[Service]
+User=lain-ops
+Group=lain-ops
+WorkingDirectory=/opt/lain/app
+EnvironmentFile=/opt/lain-ops/.env
+Environment=NODE_ENV=production OPS_ALLOWLIST=/opt/lain-ops/allowlist.json OPS_NODE_NAME=bt-ops
+ExecStart=/opt/node22/bin/node --disable-warning=ExperimentalWarning agent/ops/node.js
+Restart=always
+RestartSec=3
+
+# 最小权限加固：注意不得开启 NoNewPrivileges=true，否则 sudo -n 无法提权到受限白名单命令。
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=256M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

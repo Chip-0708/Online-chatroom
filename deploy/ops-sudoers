@@ -1,0 +1,30 @@
+# /etc/sudoers.d/lain-ops
+#
+# bt 服务器运维 Agent 节点（专用系统用户 lain-ops）的最小权限 sudoers 规则。
+# 安装前请务必使用 `visudo -cf /etc/sudoers.d/lain-ops` 校验语法，文件权限须为 0440 root:root。
+#
+# 安全原则：
+#   1. 禁止任意命令执行（严禁 ALL 或通配 systemctl restart *）。
+#   2. 严禁授权 lain.service、sshd.service、ssh.service。
+#   3. 每条允许重启的服务单独列明，与 /opt/lain-ops/allowlist.json 保持一致。
+
+Defaults:lain-ops !requiretty, env_reset, secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# 1. 允许重启的白名单 systemd 服务（按需增减，绝不可加入 lain.service 或 sshd.service）
+Cmnd_Alias LAIN_OPS_RESTART = \
+    /usr/bin/systemctl restart pnp.service, \
+    /usr/bin/systemctl restart pi.service, \
+    /usr/bin/systemctl restart nginx.service
+
+# 2. 允许通过 journalctl 读取白名单服务日志（固定参数格式）
+Cmnd_Alias LAIN_OPS_LOGS = \
+    /usr/bin/journalctl -u pnp.service -n [0-9]* --no-pager --output=short-iso, \
+    /usr/bin/journalctl -u pi.service -n [0-9]* --no-pager --output=short-iso, \
+    /usr/bin/journalctl -u nginx.service -n [0-9]* --no-pager --output=short-iso
+
+# 3. 允许触发与创建 lain-ops- 前缀的受限定时任务
+Cmnd_Alias LAIN_OPS_JOBS = \
+    /usr/bin/systemctl start lain-ops-*.service, \
+    /usr/local/sbin/lain-ops-create-timer *
+
+lain-ops ALL=(root) NOPASSWD: LAIN_OPS_RESTART, LAIN_OPS_LOGS, LAIN_OPS_JOBS

@@ -1,0 +1,38 @@
+{
+  "systemd": [
+    "pnp.service",
+    "pi.service",
+    "nginx.service"
+  ],
+  "docker": [
+    "pnp",
+    "pi"
+  ],
+  "logs": {
+    "systemd": [
+      "pnp.service",
+      "pi.service",
+      "nginx.service"
+    ],
+    "docker": [
+      "pnp",
+      "pi"
+    ]
+  },
+  "jobs": [
+    "cert-check",
+    "health-check"
+  ],
+  "jobTemplates": {
+    "cert-check": {
+      "command": "/usr/bin/certbot",
+      "args": ["certificates"],
+      "description": "检查本机 Let's Encrypt 证书状态（只读）"
+    },
+    "health-check": {
+      "command": "/usr/bin/curl",
+      "args": ["-fsS", "-o", "/dev/null", "http://127.0.0.1:8090/"],
+      "description": "检查本地聊天服务健康状态"
+    }
+  }
+}
