@@ -71,8 +71,11 @@ async function searchArxiv(query, { fetcher, signal, limit = 5 }) {
 }
 
 async function searchGithub(query, { fetcher, signal, env, limit = 4 }) {
+  const repository = query.match(/(?:^|\s)repo:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?=\s|$)/)?.[1]
   const q = encodeURIComponent(query)
-  const url = `https://api.github.com/search/repositories?q=${q}&sort=stars&order=desc&per_page=${limit}`
+  const url = repository
+    ? `https://api.github.com/repos/${repository}`
+    : `https://api.github.com/search/repositories?q=${q}&sort=stars&order=desc&per_page=${limit}`
   const headers = {
     Accept: 'application/vnd.github+json',
     'User-Agent': 'Wired-DeepResearch/1.0',
@@ -80,9 +83,10 @@ async function searchGithub(query, { fetcher, signal, env, limit = 4 }) {
   const token = env?.GITHUB_TOKEN?.trim()
   if (token) headers.Authorization = `Bearer ${token}`
   const res = await fetchWithTimeout(fetcher, url, { headers }, signal)
+  if (repository && res.status === 404) return []
   if (!res.ok) throw new Error(`GitHub HTTP ${res.status}`)
   const data = await res.json()
-  const items = Array.isArray(data?.items) ? data.items : []
+  const items = repository ? [data] : Array.isArray(data?.items) ? data.items : []
   return items.slice(0, limit).map((repo) => ({
     id: `github:${repo.full_name ?? repo.id}`,
     source: 'github',

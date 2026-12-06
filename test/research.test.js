@@ -315,7 +315,7 @@ test('demo 模式在外部网络完全不可达时优雅降级并产出结构化
   assert.equal(last.sourceStats.github.ok, false)
   assert.equal(last.sourceStats.huggingface.ok, false)
   assert.match(last.report, /执行摘要/)
-  assert.match(last.report, /离线降级模式/)
+  assert.match(last.report, /本次检索未获取外部引用/)
 })
 
 test('research:cancel 正确中止运行中的研究任务', async (t) => {
@@ -506,4 +506,32 @@ test('群聊研究命令与管理面板共享参数校验和每人并行上限',
     assert.equal(last.status, 'cancelled')
   }
   assert.ok(!messages(bob).some((text) => text.startsWith('【深度研究报告】')))
+})
+
+
+test('空证据研究保留外部失败信息并跳过报告模型调用', async (t) => {
+  const accounts = openAccounts(':memory:')
+  t.after(() => accounts.close())
+  let reports = 0
+  const models = {
+    catalog: [{ id: 'fixture', available: true }], defaultAssistant: 'fixture',
+    async complete(_id, { system, fallback }) {
+      if (system.includes('Synthesizer Agent')) {
+        reports += 1
+        return '基于不存在证据生成的内容'
+      }
+      return fallback
+    },
+  }
+  const chat = createChat(accounts, models, {
+    features: [createResearchFeature({ fetcher: async () => new Response(null, { status: 403 }), env: {} })],
+  })
+  const alice = await loginUser(chat, 'Alice')
+  const started = await chat.handle(alice, { type: 'research:start', payload: { topic: 'IM research', allowReplan: false } })
+  const { last } = await waitForRunTerminal(alice, started.runId)
+  assert.equal(last.status, 'done')
+  assert.equal(last.evidence.length, 0)
+  assert.equal(reports, 0)
+  assert.match(last.report, /本次检索未获取外部引用/)
+  assert.ok(last.researchers.every((branch) => branch.status === 'error' && branch.error.includes('403')))
 })

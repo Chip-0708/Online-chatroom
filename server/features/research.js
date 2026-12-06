@@ -300,7 +300,7 @@ function buildFallbackReport({ topic, plan, evidence, verification, nodeContext,
       lines.push(`${idx + 1}. [${item.title}](${item.url}) — *${tag}*`)
     })
   } else {
-    lines.push('1. 本次调研处于离线降级模式，未获取外部实时引用。')
+    lines.push('1. 本次检索未获取外部引用。数据源状态和错误见研究分支。')
   }
 
   return lines.join('\n')
@@ -563,6 +563,7 @@ export function createResearchFeature({
           system: [
             '你是 Multi-Agent Deep Research 的 Planner Agent。',
             '请将研究课题拆解为 2–4 个独立研究任务。每个任务包含可回答的子问题、一个来源（arxiv、github 或 huggingface）及短英文查询。来源按课题选择，可复用同一来源。',
+            'GitHub 使用仓库元数据搜索，query 只用短主题词、项目名或 repo:owner/name，不要添加代码、文件名或待回答的长问题。',
             '严格输出 JSON，不要包含额外解释：',
             '{"summary":"简短规划说明","tasks":[{"question":"子问题","source":"arxiv","query":"english keywords"}]}',
           ].join('\n'),
@@ -683,7 +684,7 @@ export function createResearchFeature({
           nodeContext: run.nodeContext,
           replanned: run.replanned,
         })
-        const reportText = await callModel(run.providerId, {
+        const reportText = run.evidence.length ? await callModel(run.providerId, {
           system: [
             '你是 Multi-Agent Deep Research 的 Synthesizer Agent。',
             '请基于已核验的真实证据列表，撰写一份结构化中文深度研究报告（Markdown）。',
@@ -701,7 +702,7 @@ export function createResearchFeature({
           fallback: fallbackReport,
           signal,
           maxTokens: 1800,
-        })
+        }) : fallbackReport
         signal.throwIfAborted()
 
         const report = typeof reportText === 'string' && reportText.trim().length > 40 ? reportText.trim() : fallbackReport
