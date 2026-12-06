@@ -15,6 +15,8 @@ const TASK_PATTERN = /(要|需要|记得|负责|截止|之前|明天|后天|下�
 const NODE_PATTERN = /(节点|电脑|机器|服务器|状态|负载|内存|显卡|GPU|CPU|文件|目录)/i
 const SUMMARY_PATTERN = /(总结|摘要|概括|待办|todo|整理|回顾|聊了什么|说了什么|说了啥|聊了啥|发生了什么)/i
 
+const NODE_TOOLS = new Set(['list_nodes', 'discover_nodes', 'call_node_tool'])
+
 export function parseArguments(raw) {
   if (!raw) return {}
   try {
@@ -239,6 +241,10 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, log 
       text,
       sentAt: message.sentAt,
     }
+    if (context.ownerOnly) {
+      if (session.isOpen()) session.send({ type: 'message', message })
+      return message
+    }
     if (scope === 'public') {
       remember(publicLog, entry, PUBLIC_LOG_LIMIT)
     } else if (scope === 'private') {
@@ -329,7 +335,21 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, log 
       steps: context.steps.map((step) => ({ ...step, result: step.preview })),
       ...extra,
     }
-    deliver(context, event)
+    if (context.ownerOnly && context.scope !== 'direct') {
+      if (context.session.isOpen()) context.session.send(event)
+      const sharedEvent = {
+        ...event,
+        steps: [],
+        error: event.error ? '节点操作未完成。' : undefined,
+        messageId: undefined,
+      }
+      const audience = context.scope === 'public' ? everyone() : context.participants ?? []
+      for (const target of audience) {
+        if (target !== context.session && target.isOpen()) target.send(sharedEvent)
+      }
+    } else {
+      deliver(context, event)
+    }
   }
 
   function preview(name, result) {
@@ -352,7 +372,8 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, log 
       ...step,
     }
     delete line.preview
-    log(`[${context.persona.name} ${context.runId.slice(0, 8)}] ${step.name} ${JSON.stringify(step.arguments)} → ${step.status} ${step.ms}ms${step.error ? ` ${step.error}` : ''}`)
+    if (NODE_TOOLS.has(step.name)) delete line.arguments
+    log(`[${context.persona.name} ${context.runId.slice(0, 8)}] ${step.name} ${line.arguments === undefined ? '' : JSON.stringify(line.arguments)} → ${step.status} ${step.ms}ms${step.error ? ` ${step.error}` : ''}`)
     if (logFile) void appendFile(logFile, `${JSON.stringify(line)}\n`).catch(() => {})
   }
 
@@ -371,6 +392,22 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, log 
 
   async function run(context) {
     context.postAs = postAs
+    context.publishNodeOperation = (operation) => {
+      const { session, conversationId, persona, scope } = context
+      if (!session.isOpen()) return
+      session.send({
+        type: operation.status === 'pending' ? 'message' : 'message:update',
+        message: {
+          messageId: operation.id,
+          conversationId,
+          sender: personaUser(persona),
+          recipient: scope === 'direct' ? session.user : null,
+          text: '',
+          sentAt: new Date().toISOString(),
+          nodeOperation: operation,
+        },
+      })
+    }
     const registry = createToolRegistry(context, sharedState)
     const messages = buildMessages(context)
     const { signal } = context.controller
@@ -397,7 +434,9 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, log 
         for (const call of reply.toolCalls) {
           const started = Date.now()
           const args = parseArguments(call.arguments)
-          const entry = { id: call.id, name: call.name, arguments: args ?? call.arguments, origin: 'model' }
+          const nodeTool = NODE_TOOLS.has(call.name) && registry.isAllowed(call.name)
+          if (nodeTool && context.scope !== 'direct') context.ownerOnly = true
+          const entry = { id: call.id, name: call.name, arguments: nodeTool ? undefined : args ?? call.arguments, origin: 'model' }
           let result
           try {
             if (args === null) throw new Error('参数不是合法的 JSON。')

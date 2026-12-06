@@ -1,3 +1,5 @@
+import { hasConfirmationToken } from '../agent-nodes.js'
+
 const TODO_LIMIT = 50
 
 export const clip = (text, limit) => (text.length > limit ? `${text.slice(0, limit)}…` : text)
@@ -247,15 +249,24 @@ export function createToolRegistry(context, state) {
     async call_node_tool({ node, capability, tool, arguments: args = {} } = {}) {
       if (!agentNodes) throw new Error('服务端未启用 Agent 节点。')
       if (typeof tool !== 'string' || !tool.trim()) throw new Error('tool 须为非空字符串。')
-      if (typeof node === 'string' && node.trim()) {
-        const result = await agentNodes.call(requester.id, node.trim(), tool.trim(), args ?? {}, { signal: context.controller.signal })
-        return { node: node.trim(), tool: tool.trim(), result }
+      if (hasConfirmationToken(args)) throw new Error('请在操作卡片中确认执行。')
+      tool = tool.trim()
+      const target = typeof node === 'string' ? node.trim() : ''
+      const route = typeof capability === 'string' ? capability.trim().toLowerCase() : ''
+      if (!target && !route) throw new Error('须提供 node（节点名）或 capability（能力标签）。')
+      const options = { signal: context.controller.signal }
+      const routed = target
+        ? await agentNodes.callDetailed(requester.id, target, tool, args ?? {}, options)
+        : await agentNodes.callByCapability(requester.id, route, tool, args ?? {}, options)
+      const confirmation = agentNodes.prepareConfirmation(requester.id, {
+        node: routed.node, tool, args, result: routed.result,
+      }, context.publishNodeOperation)
+      return {
+        node: routed.node,
+        ...(!target && { capability: route }),
+        tool,
+        result: confirmation ? { needs_confirmation: true, message: '请用户在当前会话的操作卡片中确认。' } : routed.result,
       }
-      if (typeof capability === 'string' && capability.trim()) {
-        const routed = await agentNodes.callByCapability(requester.id, capability.trim(), tool.trim(), args ?? {}, { signal: context.controller.signal })
-        return { node: routed.node, capability: capability.trim().toLowerCase(), tool: tool.trim(), result: routed.result }
-      }
-      throw new Error('须提供 node（节点名）或 capability（能力标签）。')
     },
 
     post_message({ text } = {}) {

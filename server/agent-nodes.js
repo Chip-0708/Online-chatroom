@@ -15,6 +15,11 @@ const MAX_TOOLS = 32
 const MAX_CAPABILITIES = 32
 const MAX_RESULT_CHARS = 16_000
 const CALL_TIMEOUT = 20_000
+const MAX_CONFIRMATION_MS = 120_000
+
+export function hasConfirmationToken(args) {
+  return Boolean(args?.token || args?.confirm_token)
+}
 const DEFAULT_HEARTBEAT_MS = 20_000
 const MIN_HEARTBEAT_MS = 1_000
 const MAX_HEARTBEAT_MS = 300_000
@@ -125,9 +130,10 @@ const READ_TOOLS = new Set([
 ])
 
 function readKey(tool, args, tools) {
-  const hint = tools.find(t => t.name === tool)?.annotations?.readOnlyHint
-  if (!(hint ?? READ_TOOLS.has(tool)) || Object.hasOwn(args, 'token')
-    || tools.find(t => t.name === tool)?.inputSchema.properties?.token) return null
+  const definition = tools.find(t => t.name === tool)
+  const properties = definition?.inputSchema.properties
+  if (!(definition?.annotations?.readOnlyHint ?? READ_TOOLS.has(tool)) || hasConfirmationToken(args)
+    || properties?.token || properties?.confirm_token) return null
   return JSON.stringify([tool, args], (_, value) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value
     return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
@@ -137,6 +143,7 @@ function readKey(tool, args, tools) {
 export function createAgentNodes({ onChange = () => {}, now = Date.now, random = Math.random, cacheTtlMs = 10_000 } = {}) {
   const nodes = new Map()
   const bySession = new Map()
+  const confirmations = new Map()
 
   function computeStatus(node) {
     if (!node.session) return 'dormant'
@@ -307,7 +314,6 @@ export function createAgentNodes({ onChange = () => {}, now = Date.now, random =
             node.flights.clear()
             node.generation++
           }
-          if (args.token) node.tokens.delete(args.token)
         }
         for (const settle of waiters) settle(error, value)
       }
@@ -348,8 +354,68 @@ export function createAgentNodes({ onChange = () => {}, now = Date.now, random =
     return invoke(node, tool, args, options)
   }
 
+  function prepareConfirmation(ownerId, { node: nodeName, tool, args, result }, publish) {
+    if (result?.needs_confirmation !== true) return null
+    const node = [...nodes.values()].find((item) => item.ownerId === ownerId && item.name === nodeName)
+    const token = result.token
+    const issuedExpiry = node?.tokens.get(token)
+    if (typeof token !== 'string' || !Number.isFinite(issuedExpiry) || issuedExpiry <= now()) {
+      throw new ChatError('CONFIRMATION_EXPIRED', '确认请求已失效，请重新发起。')
+    }
+    const id = randomUUID()
+    const expiresAt = Math.min(issuedExpiry, now() + MAX_CONFIRMATION_MS)
+    const properties = node.tools.find((item) => item.name === tool)?.inputSchema.properties
+    const tokenField = properties?.confirm_token && !properties.token ? 'confirm_token' : 'token'
+    const operation = {
+      id, node: node.name, tool, expiresAt, status: 'pending',
+      summary: typeof result.summary === 'string' ? result.summary.slice(0, 1000) : tool,
+    }
+    const timer = setTimeout(() => {
+      confirmations.delete(id)
+      publish?.({ ...operation, status: 'expired' })
+    }, expiresAt - now())
+    timer.unref?.()
+    confirmations.set(id, { node, operation, args: { ...args, [tokenField]: token }, token, timer, publish })
+    publish?.(operation)
+    return operation
+  }
+
+  function confirm(ownerId, id) {
+    const pending = confirmations.get(id)
+    if (!pending || pending.node.ownerId !== ownerId) {
+      throw new ChatError('CONFIRMATION_NOT_FOUND', '确认请求不存在或已失效。')
+    }
+    confirmations.delete(id)
+    clearTimeout(pending.timer)
+    const { node, operation, args, token, publish } = pending
+    const update = (status, details) => {
+      const next = { ...operation, status, ...details }
+      publish?.(next)
+      return next
+    }
+    if (operation.expiresAt <= now() || nodes.get(node.id) !== node || !node.session || !node.tokens.has(token)) {
+      return update('expired')
+    }
+    node.tokens.delete(token)
+    const running = update('running')
+    void (async () => {
+      try {
+        const { result } = await invoke(node, operation.tool, args)
+        if (result?.needs_confirmation) update('failed', { error: '节点未接受确认，请重新发起。' })
+        else update('completed', { result })
+      } catch (error) {
+        if (error.code === 'NODE_TIMEOUT' || error.code === 'NODE_OFFLINE') {
+          update('unknown', { error: '未收到节点执行结果。' })
+        } else {
+          update('failed', { error: '节点执行失败，请检查节点状态。' })
+        }
+      }
+    })()
+    return running
+  }
+
   return {
-    list, listCapabilities, findByCapability, callDetailed: direct,
+    list, listCapabilities, findByCapability, callDetailed: direct, prepareConfirmation, confirm,
     attach(session, owner, spec) { return register(session, owner.id, spec) },
     registerDormant(ownerId, spec) { return register(null, ownerId, spec) },
 
@@ -393,7 +459,6 @@ export function createAgentNodes({ onChange = () => {}, now = Date.now, random =
     async callByCapability(ownerId, capability, tool, args = {}, options) {
       validateArgs(args)
       let pool = candidates(ownerId, capability, tool)
-      if (args.token) pool = pool.filter(n => n.tokens.get(args.token) > now())
       if (!pool.length) throw new ChatError('NODE_NOT_FOUND', `找不到与 ${capability} 和 ${tool} 匹配的节点。`)
       const rank = Math.min(...pool.map(priority))
       pool = pool.filter(n => priority(n) === rank)

@@ -201,6 +201,10 @@ function handleEvent(event) {
     const conversation = messages.get(message.conversationId)
     if (conversation) conversation.push(message)
     else messages.set(message.conversationId, [message])
+  } else if (event.type === 'message:update') {
+    const { message } = event
+    const existing = messages.get(message.conversationId)?.find((item) => item.messageId === message.messageId)
+    if (existing?.nodeOperation && message.nodeOperation) existing.nodeOperation = message.nodeOperation
   } else if (event.type === 'ai:round') {
     aiRoom.value?.receive(event)
   } else if (event.type === 'ai:agent') {
@@ -333,6 +337,7 @@ provide('app', {
   selected,
   overlay,
   assistantProvider,
+  askAboutNode,
   sendText(text) {
     draft.value = text
     return sendMessage()
@@ -567,7 +572,7 @@ function onComposerKeydown(event) {
               <span v-if="message.sender.bot" class="tag">AI</span>
               <time :datetime="message.sentAt">{{ timeFormat.format(new Date(message.sentAt)) }}</time>
             </header>
-            <p>{{ message.text }}</p>
+            <p v-if="message.text">{{ message.text }}</p>
             <component :is="feature.messageAction" v-for="feature in messageFeatures" :key="feature.id" :message="message" />
             <details v-if="runFor(message)" class="tool-log">
               <summary>
@@ -583,7 +588,7 @@ function onComposerKeydown(event) {
                     <span v-if="step.origin === 'server'" class="tag">服务端代发</span>
                     <span class="tool-ms">{{ step.ms }} ms</span>
                   </div>
-                  <div class="tool-io"><span>参数</span><pre>{{ formatArgs(step.arguments) }}</pre></div>
+                  <div v-if="step.arguments !== undefined" class="tool-io"><span>参数</span><pre>{{ formatArgs(step.arguments) }}</pre></div>
                   <div class="tool-io"><span>结果</span><pre>{{ formatArgs(step.result) }}</pre></div>
                 </li>
               </ol>

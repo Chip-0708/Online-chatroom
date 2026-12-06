@@ -1,7 +1,6 @@
 <script setup>
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { privateConversationId } from '../../../shared/messages.js'
-import { MUTSUMI } from '../../../shared/ai.js'
+import NodeOperationCard from './NodeOperationCard.vue'
 
 const app = inject('app')
 const nodes = ref([])
@@ -20,7 +19,6 @@ const runnerHeading = ref(null)
 const busy = ref(false)
 const runError = ref('')
 const execution = ref(null)
-const confirmation = ref(null)
 let requestId = 0
 let eventRevision = 0
 let session = 0
@@ -66,6 +64,7 @@ function sample(schema = {}, depth = 0) {
   const type = Array.isArray(schema.type) ? schema.type.find(t => t !== 'null') : schema.type
   if (type === 'object' || schema.properties) {
     return Object.fromEntries(Object.entries(schema.properties ?? {})
+      .filter(([key]) => !['token', 'confirm_token'].includes(key))
       .map(([key, child]) => [key, sample(child, depth + 1)]))
   }
   if (type === 'array') return []
@@ -76,7 +75,6 @@ function sample(schema = {}, depth = 0) {
 
 function resetResult() {
   execution.value = null
-  confirmation.value = null
   runError.value = ''
 }
 
@@ -159,34 +157,19 @@ async function pickTool(n, t) {
   await nextTick()
   runnerHeading.value?.focus()
 }
-function askMutsumi(n) {
-  app.open(app.user?.value?.id ? privateConversationId(app.user.value.id, MUTSUMI.id) : 'room:general')
-  app.setDraft(`看看 ${n.name} 的状态`)
-}
-
-async function invoke(pending = null) {
+async function invoke() {
   if (busy.value || !tool.value) return
   const currentSession = session
-  runError.value = ''
-  let payload
-  if (pending) {
-    const { original, node, token, keys } = pending
-    const args = { ...original.arguments }
-    for (const key of keys) args[key] = token
-    payload = { node, tool: original.tool, arguments: args }
-  } else {
-    let args
-    try {
-      args = JSON.parse(argumentsText.value)
-      if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('参数必须是 JSON 对象')
-    } catch (error) {
-      runError.value = `参数格式错误 · ${error.message}`
-      editor.value?.focus()
-      return
-    }
-    payload = { [mode.value]: target.value, tool: toolName.value, arguments: args }
+  let args
+  try {
+    args = JSON.parse(argumentsText.value)
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('参数必须是 JSON 对象')
+  } catch (error) {
+    runError.value = `参数格式错误 · ${error.message}`
+    editor.value?.focus()
+    return
   }
-  const originalSchema = tool.value.inputSchema
+  const payload = { [mode.value]: target.value, tool: toolName.value, arguments: args }
   resetResult()
   busy.value = true
   try {
@@ -194,13 +177,6 @@ async function invoke(pending = null) {
     if (currentSession !== session) return
     if (!response.ok) throw new Error(response.message || response.code || '调用失败')
     execution.value = response.result
-    const { result, node } = response.result
-    if (result?.needs_confirmation === true && result.token) {
-      const routedTool = nodes.value.find(n => n.id === node || n.name === node)?.tools.find(t => t.name === payload.tool)
-      const properties = (routedTool?.inputSchema ?? originalSchema)?.properties ?? {}
-      const keys = ['confirm_token', 'token'].filter(key => Object.hasOwn(properties, key))
-      confirmation.value = { original: payload, node, token: result.token, keys: keys.length ? keys : ['token'] }
-    }
   } catch (error) {
     if (currentSession === session) runError.value = error.message || '调用失败'
   } finally {
@@ -254,7 +230,7 @@ async function invoke(pending = null) {
           <div class="heartbeat">最近心跳 <span>{{ heartbeat(n.lastSeen) }}</span></div>
           <div v-if="n.capabilities.length" class="chips"><span v-for="cap in n.capabilities" :key="cap" class="cap tag">{{ cap }}</span></div>
           <div v-if="n.tools.length" class="tools"><button v-for="t in n.tools" :key="t.name" type="button" :title="t.description" :disabled="busy" @click="pickTool(n, t)"><span aria-hidden="true">›</span> {{ t.name }}</button></div>
-          <button type="button" class="ask" @click="askMutsumi(n)">在聊天中询问若叶睦 <span aria-hidden="true">↗</span></button>
+          <button type="button" class="ask" @click="app.askAboutNode(n)">在聊天中询问若叶睦 <span aria-hidden="true">↗</span></button>
         </article>
       </div>
       <div v-else-if="loaded && !nodes.length" class="empty">
@@ -293,11 +269,8 @@ async function invoke(pending = null) {
             <p v-else-if="execution" class="receipt">{{ nodes.find(n => n.id === execution.node)?.name ?? execution.node }} <span>· {{ execution.durationMs }} ms</span></p>
             <p v-else class="idle">等待调用</p>
           </div>
-          <div v-if="confirmation" class="warning" role="region" aria-label="执行确认">
-            <strong role="status">需要确认执行</strong><p>{{ execution.result.summary }}</p>
-            <button type="button" :disabled="busy" @click="invoke(confirmation)">确认执行 (携带 Token)</button>
-          </div>
-          <pre v-if="execution" tabindex="0" aria-label="JSON 执行结果">{{ output }}</pre>
+          <NodeOperationCard v-if="execution?.needsConfirmation" :key="execution.result.id" :operation="execution.result" />
+          <pre v-else-if="execution" tabindex="0" aria-label="JSON 执行结果">{{ output }}</pre>
         </div>
       </div>
     </section>
@@ -386,11 +359,8 @@ async function invoke(pending = null) {
 .result pre { padding: 0; color: var(--text); }
 .receipt { color: var(--text); }
 .receipt span { color: var(--muted); }
-.console .error, .warning { padding: .75rem; }
+.console .error { padding: .75rem; }
 .console .error { background: var(--surface-2); color: var(--danger); margin-bottom: .65rem; }
-.warning { background: var(--surface-2); color: var(--amber); }
-.warning p { margin-block: .35rem .65rem; white-space: pre-wrap; }
-.console .warning button { border-color: var(--amber); color: var(--amber); background: var(--surface-2); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 52rem) { .workbench { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 35rem) {

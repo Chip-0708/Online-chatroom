@@ -6,7 +6,7 @@ const props = defineProps({
   message: { type: Object, required: true },
 })
 
-const isBotMessage = computed(() => Boolean(props.message?.sender?.bot))
+const isBotMessage = computed(() => Boolean(props.message?.sender?.bot && props.message.text))
 const isSpeaking = computed(() => speakingMessageId.value === props.message?.messageId)
 
 function onToggleSpeak() {

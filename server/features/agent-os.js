@@ -6,9 +6,15 @@
 //   - agentos:invoke（登录鉴权，严格校验只能调用当前用户自己名下节点的工具，支持 node 或 capability 路由，返回耗时与结果）
 
 import { randomUUID } from 'node:crypto'
+import { hasConfirmationToken } from '../agent-nodes.js'
 
 export function agentOsFeature(ctx) {
   const { agentNodes, relay, sendTo, ChatError } = ctx
+  function prepareConfirmation(ownerId, request) {
+    return agentNodes.prepareConfirmation(ownerId, request, (operation) => {
+      if (operation.status !== 'pending') sendTo(ownerId, { type: 'agentos:operation', operation })
+    })
+  }
 
   return {
     name: 'agent-os',
@@ -31,6 +37,11 @@ export function agentOsFeature(ctx) {
         return agentNodes.registerDormant(session.user.id, spec)
       },
 
+      'agentos:confirm'(session, payload) {
+        if (typeof payload?.id !== 'string') throw new ChatError('INVALID_ARGUMENTS', '请指定确认请求。')
+        return agentNodes.confirm(session.user.id, payload.id)
+      },
+
       'agentos:acp_manifest'(session) {
         const ownerId = session.user.id
         const nodes = agentNodes.list(ownerId)
@@ -50,6 +61,7 @@ export function agentOsFeature(ctx) {
         let node = null
         try {
           const { task, node: target, capability, arguments: args = {}, timeoutMs } = payload
+          if (hasConfirmationToken(args)) throw new ChatError('INVALID_ARGUMENTS', '请通过确认请求执行。')
           if (typeof task !== 'string' || !task.trim()) throw new ChatError('INVALID_ARGUMENTS', 'task 须为非空字符串。')
           let pool = capability ? agentNodes.findByCapability(ownerId, capability) : agentNodes.list(ownerId)
           if (target) pool = pool.filter(n => n.name === target || n.id === target)
@@ -67,8 +79,9 @@ export function agentOsFeature(ctx) {
           } else {
             result = await agentNodes.callByCapability(ownerId, capability, tool, args, { timeoutMs })
           }
-          return { taskId, status: result.result?.needs_confirmation ? 'needs_confirmation' : 'completed',
-            node: result.node, latencyMs: latency(), cached: result.cached, output: result.result }
+          const confirmation = prepareConfirmation(ownerId, { node: result.node, tool, args, result: result.result })
+          return { taskId, status: confirmation ? 'needs_confirmation' : 'completed',
+            node: result.node, latencyMs: latency(), cached: result.cached, output: confirmation ?? result.result }
         } catch (error) {
           return { taskId, status: 'failed', node: error.node ?? node, latencyMs: latency(), cached: false,
             output: { code: error.code ?? 'TASK_FAILED', message: error.message } }
@@ -121,24 +134,19 @@ export function agentOsFeature(ctx) {
           throw new ChatError('INVALID_ARGUMENTS', 'arguments 须为对象。')
         }
 
+        if (hasConfirmationToken(args)) throw new ChatError('INVALID_ARGUMENTS', '请通过确认请求执行。')
         const started = performance.now()
-        if (nodeName) {
-          const result = await agentNodes.call(ownerId, nodeName, tool, args)
-          return {
-            node: nodeName,
-            tool,
-            durationMs: Math.round(performance.now() - started),
-            result,
-          }
-        }
-
-        const routed = await agentNodes.callByCapability(ownerId, capability, tool, args)
+        const routed = nodeName
+          ? await agentNodes.callDetailed(ownerId, nodeName, tool, args)
+          : await agentNodes.callByCapability(ownerId, capability, tool, args)
+        const confirmation = prepareConfirmation(ownerId, { node: routed.node, tool, args, result: routed.result })
         return {
           node: routed.node,
-          capability: capability.toLowerCase(),
+          ...(!nodeName && { capability: capability.toLowerCase() }),
           tool,
           durationMs: Math.round(performance.now() - started),
-          result: routed.result,
+          result: confirmation ?? routed.result,
+          ...(confirmation && { needsConfirmation: true }),
         }
       },
     },
