@@ -192,6 +192,17 @@ async function toggleConsent() {
 function handleEvent(event) {
   if (event.type === 'presence') {
     users.value = event.users
+  } else if (event.type === 'history') {
+    for (const message of event.messages ?? []) {
+      if (message.recipient) {
+        const peer = message.sender.id === user.value?.id ? message.recipient : message.sender
+        rememberPrivateChat(peer, message.conversationId)
+      }
+      const conversation = messages.get(message.conversationId)
+      if (!conversation) messages.set(message.conversationId, [message])
+      else if (!conversation.some((item) => item.messageId === message.messageId)) conversation.push(message)
+    }
+    scrollMessages()
   } else if (event.type === 'message') {
     const message = event.message
     if (message.recipient) {

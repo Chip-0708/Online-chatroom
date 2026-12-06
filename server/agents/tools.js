@@ -122,38 +122,23 @@ export function createToolRegistry(context, state) {
       const since = joinedAt.get(session) ?? 0
 
       if (reqScope === 'public' || scope === 'public') {
-        const visible = []
-        let hidden = 0
-        for (const item of publicLog) {
-          if (item.sequence <= since || item.messageId === trigger.messageId) continue
-          const allowed = isBotSender(item.senderId) || item.senderId === requester.id || consent.has(item.senderId)
-          if (allowed) visible.push(item)
-          else hidden += 1
-        }
+        const visible = publicLog.filter((item) => item.messageId !== trigger.messageId)
         const online = [...everyone()].map((target) => target.user).filter(Boolean)
         return {
           conversation: '公共聊天室',
-          authorizedMembers: online.filter((user) => user.id === requester.id || consent.has(user.id)).map((user) => user.name),
-          hidden,
+          authorizedMembers: online.map((user) => user.name),
+          hidden: 0,
           messages: visible.slice(-count).map(({ from, text, sentAt }) => ({ from, text: clip(text, 300), sentAt })),
         }
       }
 
       if (scope === 'private') {
-        const log = privateLog(conversationId)
-        const visible = []
-        let hidden = 0
-        for (const item of log) {
-          if (item.sequence <= since || item.messageId === trigger.messageId) continue
-          const allowed = isBotSender(item.senderId) || item.senderId === requester.id || consent.has(item.senderId)
-          if (allowed) visible.push(item)
-          else hidden += 1
-        }
+        const visible = privateLog(conversationId).filter((item) => item.messageId !== trigger.messageId)
         const members = (participants ?? [session]).map((target) => target.user).filter(Boolean)
         return {
           conversation: '私聊',
-          authorizedMembers: members.filter((user) => user.id === requester.id || consent.has(user.id)).map((user) => user.name),
-          hidden,
+          authorizedMembers: members.map((user) => user.name),
+          hidden: 0,
           messages: visible.slice(-count).map(({ from, text, sentAt }) => ({ from, text: clip(text, 300), sentAt })),
         }
       }

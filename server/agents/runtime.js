@@ -167,16 +167,28 @@ function isBotName(name) {
   return BOT_NAMES.has(name)
 }
 
-export function createAgentRuntime(models, { everyone, logFile, agentNodes, log = console.log }) {
+export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMessage, initialPublicMessages = [], log = console.log }) {
   const consent = new Set()
   const joinedAt = new WeakMap()
+  const counters = { sequence: 0, todo: 0 }
   const publicLog = []
+  for (const msg of initialPublicMessages) {
+    if (!msg?.messageId || !msg?.sender?.id) continue
+    publicLog.push({
+      sequence: ++counters.sequence,
+      messageId: msg.messageId,
+      senderId: msg.sender.id,
+      from: msg.sender.name,
+      text: msg.text,
+      sentAt: msg.sentAt,
+    })
+  }
+  if (publicLog.length > PUBLIC_LOG_LIMIT) publicLog.splice(0, publicLog.length - PUBLIC_LOG_LIMIT)
   const directLogs = new Map()
   const privateLogs = new Map()
   const todos = new Map()
   const running = new Map()
   const lastCall = new WeakMap()
-  const counters = { sequence: 0, todo: 0 }
 
   function broadcastAll(event) {
     for (const target of everyone()) if (target.isOpen()) target.send(event)
@@ -246,6 +258,7 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, log 
     } else {
       remember(directLog(session.user.id, persona.id), entry, DIRECT_LOG_LIMIT)
     }
+    onMessage?.(message)
     deliver(context, { type: 'message', message })
     return message
   }

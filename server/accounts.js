@@ -13,13 +13,42 @@ export function openAccounts(path) {
       name TEXT NOT NULL COLLATE NOCASE UNIQUE,
       salt TEXT NOT NULL,
       password_hash TEXT NOT NULL
-    ) STRICT
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS messages (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      message_id TEXT NOT NULL UNIQUE,
+      conversation_id TEXT NOT NULL,
+      sender_id TEXT NOT NULL,
+      recipient_id TEXT,
+      payload TEXT NOT NULL,
+      sent_at TEXT NOT NULL
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_messages_conv_seq ON messages (conversation_id, seq);
+    CREATE INDEX IF NOT EXISTS idx_messages_participants ON messages (sender_id, recipient_id, seq);
   `)
 
   const find = database.prepare('SELECT * FROM accounts WHERE name = ?')
   const insert = database.prepare(`
     INSERT INTO accounts (id, name, salt, password_hash)
     VALUES (?, ?, ?, ?) ON CONFLICT(name) DO NOTHING
+  `)
+  const insertMessage = database.prepare(`
+    INSERT OR IGNORE INTO messages (message_id, conversation_id, sender_id, recipient_id, payload, sent_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `)
+  const selectPublic = database.prepare(`
+    SELECT payload FROM messages
+    WHERE conversation_id = ?
+    ORDER BY seq DESC
+    LIMIT ?
+  `)
+  const selectForUser = database.prepare(`
+    SELECT payload FROM messages
+    WHERE conversation_id = ? OR sender_id = ? OR recipient_id = ?
+    ORDER BY seq DESC
+    LIMIT ?
   `)
 
   return {
@@ -38,6 +67,32 @@ export function openAccounts(path) {
         return null
       }
       return { id: account.id, name: account.name }
+    },
+
+    saveMessage(message) {
+      if (!message?.messageId || !message?.conversationId || !message?.sender?.id) return
+      insertMessage.run(
+        message.messageId,
+        message.conversationId,
+        message.sender.id,
+        message.recipient?.id ?? null,
+        JSON.stringify(message),
+        message.sentAt ?? new Date().toISOString(),
+      )
+    },
+
+    recentPublicMessages(conversationId = 'room:general', limit = 100) {
+      const count = Math.min(Math.max(Number(limit) || 100, 1), 300)
+      return selectPublic.all(conversationId, count)
+        .reverse()
+        .map((row) => JSON.parse(row.payload))
+    },
+
+    recentMessagesForUser(userId, publicConversationId = 'room:general', limit = 150) {
+      const count = Math.min(Math.max(Number(limit) || 150, 1), 500)
+      return selectForUser.all(publicConversationId, userId, userId, count)
+        .reverse()
+        .map((row) => JSON.parse(row.payload))
     },
 
     close() {

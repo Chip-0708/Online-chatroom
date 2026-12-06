@@ -36,7 +36,14 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
       online.get(ownerId)?.send({ type: 'nodes', nodes: agentNodes.list(ownerId) })
     },
   })
-  const characters = createCharacters(models, { everyone: () => online.values(), logFile: agentLog, agentNodes })
+  const initialPublicMessages = accounts.recentPublicMessages?.(PUBLIC_CONVERSATION, 200) ?? []
+  const characters = createCharacters(models, {
+    everyone: () => online.values(),
+    logFile: agentLog,
+    agentNodes,
+    initialPublicMessages,
+    onMessage: (message) => accounts.saveMessage?.(message),
+  })
 
   // 功能模块（server/features/）：按请求类型分发，并接收登录、断开和公共消息事件。
   const context = {
@@ -102,6 +109,7 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
         text,
         sentAt: new Date().toISOString(),
       }
+      accounts.saveMessage?.(message)
       session.send({ type: 'message', message })
       characters.direct(session, message, providerId)
       return
@@ -136,6 +144,7 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
       const recipients = recipient ? participants : online.values()
       for (const target of recipients) if (target.isOpen()) target.send(update)
     }
+    accounts.saveMessage?.(event.message)
     broadcast(event)
     if (!recipient) {
       characters.observePublic(session, event.message, providerId)
@@ -170,6 +179,8 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
           online.set(user.id, session)
           characters.connect(session)
           publishPresence()
+          const history = accounts.recentMessagesForUser?.(user.id, PUBLIC_CONVERSATION, 150) ?? []
+          if (history.length) session.send({ type: 'history', messages: history })
           notify('onLogin', session)
           return user
         }

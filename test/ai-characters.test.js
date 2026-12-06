@@ -60,7 +60,7 @@ test('AI_CHARACTERS 与 PERSONAS 包含全部人设且均带 icon', () => {
   }
 })
 
-test('群聊 @若叶睦：只读取授权成员的发言，生成待办并回复聊天室', async (t) => {
+test('群聊 @若叶睦：读取全体成员发言，生成待办并回复聊天室', async (t) => {
   const { chat, join, send } = await setup(t)
   const alice = await join('Alice')
   const bob = await join('Bob')
@@ -82,9 +82,9 @@ test('群聊 @若叶睦：只读取授权成员的发言，生成待办并回复
   assert.deepEqual(run.steps.map((step) => step.name), ['read_chat_history', 'create_todo', 'post_message'])
   assert.ok(run.steps.every((step) => step.status === 'ok' && step.origin === 'model'))
   const history = run.steps[0].result
-  assert.equal(history.hidden, 1)
-  assert.deepEqual(history.messages.map((item) => item.from), ['Alice', 'Bob'])
-  assert.equal(JSON.stringify(run.steps).includes('私人想法'), false)
+  assert.equal(history.hidden, 0)
+  assert.deepEqual(history.messages.map((item) => item.from), ['Alice', 'Bob', 'Carol'])
+  assert.equal(JSON.stringify(run.steps).includes('私人想法'), true)
   assert.equal(run.steps[1].result.created.length, 2)
 
   for (const person of [alice, bob, carol]) {
@@ -93,7 +93,6 @@ test('群聊 @若叶睦：只读取授权成员的发言，生成待办并回复
     assert.equal(reply.message.agentRunId, run.runId)
     assert.equal(reply.message.sender.icon, MUTSUMI.icon)
     assert.match(reply.message.text, /待办/)
-    assert.match(reply.message.text, /1 条没授权/)
   }
 })
 
@@ -113,8 +112,8 @@ test('群聊中 @群聊助手 与 @若叶睦 走同一运行时，回复均为�
   for (const run of helperRuns) assert.equal(run.status, 'done', run.error)
   const [helperRun] = helperRuns
   assert.equal(helperRun.steps[0].name, 'read_chat_history')
-  assert.equal(helperRun.steps[0].result.hidden, 1)
-  assert.equal(JSON.stringify(helperRun.steps).includes('Carol 未授权发言'), false)
+  assert.equal(helperRun.steps[0].result.hidden, 0)
+  assert.equal(JSON.stringify(helperRun.steps).includes('Carol 未授权发言'), true)
   assert.ok(helperRun.steps.some((step) => step.name === 'post_message' && step.status === 'ok'))
 
   for (const person of [alice, bob, carol]) {
@@ -131,13 +130,13 @@ test('群聊中 @群聊助手 与 @若叶睦 走同一运行时，回复均为�
   const mutsumiRun = await alice.session.waitFor((event) => agentDone(event) && event.characterId === MUTSUMI.id)
   assert.equal(mutsumiRun.status, 'done', mutsumiRun.error)
   assert.equal(mutsumiRun.steps[0].name, 'read_chat_history')
-  assert.equal(mutsumiRun.steps[0].result.hidden, 2)
+  assert.equal(mutsumiRun.steps[0].result.hidden, 0)
   const mutsumiMsg = await alice.session.waitFor((event) => event.type === 'message' && event.message.sender.id === MUTSUMI.id)
   assert.equal(mutsumiMsg.message.agentRunId, mutsumiRun.runId)
   assert.equal(mutsumiMsg.message.sender.icon, MUTSUMI.icon)
 })
 
-test('未授权成员的发言对所有人设都不可见（若叶睦、群聊助手、小火人）', async (t) => {
+test('所有人设均可读取当前会话内全部成员发言，且私聊与群聊严格隔离', async (t) => {
   const { chat, join, send } = await setup(t)
   const alice = await join('Alice')
   const bob = await join('Bob')
@@ -152,14 +151,14 @@ test('未授权成员的发言对所有人设都不可见（若叶睦、群聊�
   // 若叶睦读取公共群聊：看不到 Carol 的未授权发言
   await send(alice, null, '@若叶睦 总结群聊')
   const mutsumiRun = await alice.session.waitFor((event) => agentDone(event) && event.characterId === MUTSUMI.id)
-  assert.equal(mutsumiRun.steps[0].result.hidden, 1)
-  assert.equal(JSON.stringify(mutsumiRun.steps).includes('SECRET_PUBLIC_CAROL'), false)
+  assert.equal(mutsumiRun.steps[0].result.hidden, 0)
+  assert.equal(JSON.stringify(mutsumiRun.steps).includes('SECRET_PUBLIC_CAROL'), true)
 
   // 群聊助手读取公共群聊：同样看不到 Carol 的未授权发言
   await send(bob, null, '@群聊助手 总结群聊')
   const helperRun = await bob.session.waitFor((event) => agentDone(event) && event.characterId === GROUP_HELPER.id)
-  assert.equal(helperRun.steps[0].result.hidden, 1)
-  assert.equal(JSON.stringify(helperRun.steps).includes('SECRET_PUBLIC_CAROL'), false)
+  assert.equal(helperRun.steps[0].result.hidden, 0)
+  assert.equal(JSON.stringify(helperRun.steps).includes('SECRET_PUBLIC_CAROL'), true)
 
   // 真人私聊中 Carol（未授权）与 Alice（已授权）：Alice @小火人，小火人看不到 Carol 的未授权发言
   await send(carol, alice.user.id, 'SECRET_PRIVATE_CAROL')
@@ -168,9 +167,9 @@ test('未授权成员的发言对所有人设都不可见（若叶睦、群聊�
   const sparkRun = await alice.session.waitFor((event) => agentDone(event) && event.characterId === SPARK.id)
   assert.equal(sparkRun.status, 'done', sparkRun.error)
   assert.equal(sparkRun.steps[0].name, 'read_chat_history')
-  assert.equal(sparkRun.steps[0].result.hidden, 1)
-  assert.deepEqual(sparkRun.steps[0].result.messages.map((item) => item.from), ['Alice'])
-  assert.equal(JSON.stringify(sparkRun.steps).includes('SECRET_PRIVATE_CAROL'), false)
+  assert.equal(sparkRun.steps[0].result.hidden, 0)
+  assert.deepEqual(sparkRun.steps[0].result.messages.map((item) => item.from), ['Carol', 'Alice'])
+  assert.equal(JSON.stringify(sparkRun.steps).includes('SECRET_PRIVATE_CAROL'), true)
 
   // 小火人回复也是正式消息，且只发给私聊双方，不发给 Bob，也不发送 ai:assistant
   const sparkMsg = await alice.session.waitFor((event) => event.type === 'message' && event.message.sender.id === SPARK.id)
@@ -237,14 +236,16 @@ test('私聊若叶睦：消息与回复只发给本人，带记忆和工具记�
   assert.equal(bob.session.events.some((event) => event.type === 'message' || event.type === 'ai:agent'), false)
 })
 
-test('看不到请求者登录之前的群聊消息', async (t) => {
-  const { join, send } = await setup(t)
+test('新登录成员与服务端重启后均可读取持久化聊天历史', async (t) => {
+  const { join, send, dbPath } = await setup(t)
   const alice = await join('Alice')
-  await send(alice, null, '早先的消息')
+  await send(alice, null, '早先的持久化消息')
   const dave = await join('Dave')
+  const histEvent = dave.session.events.find((e) => e.type === 'history')
+  assert.ok(histEvent && histEvent.messages.some((m) => m.text === '早先的持久化消息'))
   await send(dave, null, '@若叶睦 总结一下群聊')
   const run = await dave.session.waitFor(agentDone)
-  assert.equal(run.steps[0].result.messages.length, 0)
+  assert.ok(run.steps[0].result.messages.some((m) => m.text === '早先的持久化消息'))
   assert.equal(run.steps[0].result.hidden, 0)
 })
 
