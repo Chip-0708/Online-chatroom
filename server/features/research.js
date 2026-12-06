@@ -1005,6 +1005,78 @@ export function createResearchFeature({
         },
       },
 
+      onPublicMessage(session, message) {
+        if (!session?.user || message?.sender?.bot) return
+        const text = String(message?.text ?? "").trim()
+        const match = text.match(/^\/(?:研究|research)\s+(.+)$/i)
+        if (!match) return
+        const topic = match[1].trim().slice(0, 320)
+        if (!topic) return
+        if (activeCountForUser(session.user.id) >= MAX_ACTIVE_PER_USER) {
+          sendTo(session.user.id, {
+            type: "message",
+            message: {
+              messageId: randomUUID(),
+              conversationId: PUBLIC_CONVERSATION,
+              sender: { id: "ai:research", name: "深度研究", icon: "◈", bot: true },
+              recipient: null,
+              text: "当前已有研究任务正在进行，请稍后再试。",
+              sentAt: new Date().toISOString(),
+            },
+          })
+          return
+        }
+        const providerId = resolveProviderId()
+        const runId = randomUUID()
+        const nowIso = new Date().toISOString()
+        const nodeContext = (agentNodes?.list(session.user.id) ?? []).map(({ id, name, ip, since, tools }) => ({
+          id, name, ip, since,
+          tools: (tools ?? []).map(({ name: toolName, description }) => ({ name: toolName, description })),
+        }))
+        const run = {
+          runId, ownerId: session.user.id, ownerName: session.user.name, topic, providerId,
+          status: "planning", createdAt: nowIso, updatedAt: nowIso, finishedAt: null, replanned: false,
+          nodeContext, stages: createInitialStages(), plan: null,
+          sourceStats: {
+            arxiv: { ok: false, count: 0, error: null },
+            github: { ok: false, count: 0, error: null },
+            huggingface: { ok: false, count: 0, error: null },
+          },
+          evidence: [], verification: null, report: "", error: null,
+        }
+        const store = getUserStore(session.user.id)
+        store.set(runId, run)
+        const controller = new AbortController()
+        controllers.set(runId, controller)
+        broadcast({
+          type: "message",
+          message: {
+            messageId: randomUUID(),
+            conversationId: PUBLIC_CONVERSATION,
+            sender: { id: "ai:research", name: "深度研究", icon: "◈", bot: true },
+            recipient: null,
+            text: `已启动多智能体深度研究：「${topic}」（Planner → alphaXiv/GitHub/HF 并行检索 → Critic 核验 → 报告合成），完成后自动发回群聊。`,
+            sentAt: new Date().toISOString(),
+          },
+        })
+        queueMicrotask(async () => {
+          await executePipeline(run, { maxSources: 4, allowReplan: true, signal: controller.signal })
+          if (run.status === "done") {
+            broadcast({
+              type: "message",
+              message: {
+                messageId: randomUUID(),
+                conversationId: PUBLIC_CONVERSATION,
+                sender: { id: "ai:research", name: "深度研究", icon: "◈", bot: true },
+                recipient: null,
+                text: buildPublishSummary(run),
+                sentAt: new Date().toISOString(),
+              },
+            })
+          }
+        })
+      },
+
       onDisconnect(session) {
         if (!session.user) return
         const store = userRuns.get(session.user.id)

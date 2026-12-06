@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto'
 
 export function agentOsFeature(ctx) {
-  const { agentNodes, ChatError } = ctx
+  const { agentNodes, relay, sendTo, ChatError } = ctx
 
   return {
     name: 'agent-os',
@@ -141,6 +141,42 @@ export function agentOsFeature(ctx) {
           result: routed.result,
         }
       },
+    },
+    onPublicMessage(session, message) {
+      if (!session?.user || message?.sender?.bot) return
+      const text = String(message?.text ?? "").trim()
+      if (/^\/(?:节点|nodes)$/i.test(text)) {
+        const list = agentNodes.list(session.user.id)
+        const lines = list.length
+          ? list.map((n) => `- ${n.name} (${n.ip ?? "dormant"}, ${n.status}) · 能力：${(n.capabilities ?? []).join(", ") || "基础"} · 工具 ${n.tools?.length ?? 0} 个`)
+          : ["当前名下没有在线的 Agent 节点。"]
+        sendTo(session.user.id, {
+          type: "message",
+          message: {
+            messageId: randomUUID(),
+            conversationId: PUBLIC_CONVERSATION,
+            sender: { id: "ai:agent-os", name: "Agent OS", icon: "⌘", bot: true },
+            recipient: null,
+            text: `你的分布式节点（仅本人可见）：\n${lines.join("\n")}\n直接 @若叶睦 即可用自然语言调度这些节点。`,
+            sentAt: new Date().toISOString(),
+          },
+        })
+      } else if (/^\/(?:拓扑|topology|net)$/i.test(text) && relay) {
+        const snap = relay.snapshot()
+        const nodes = (snap.nodes ?? []).map((n) => `${n.label}(${n.ip})`).join("、")
+        const st = snap.stats ?? {}
+        sendTo(session.user.id, {
+          type: "message",
+          message: {
+            messageId: randomUUID(),
+            conversationId: PUBLIC_CONVERSATION,
+            sender: { id: "ai:agent-os", name: "Rustack 覆盖网络", icon: "◎", bot: true },
+            recipient: null,
+            text: `覆盖网络 ${snap.network} · 在线 ${snap.nodes?.length ?? 0} 节点：${nodes}\n转发 ${st.forwarded ?? 0} 包 · ICMP ${st.icmp ?? 0} · 丢弃 ${Object.values(st.dropped ?? {}).reduce((a, b) => a + b, 0)}`,
+            sentAt: new Date().toISOString(),
+          },
+        })
+      }
     },
   }
 }

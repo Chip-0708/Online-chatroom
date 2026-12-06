@@ -1,14 +1,10 @@
 /**
- * 客户端功能注册表。新功能在此追加一项，不需要修改 App.vue。
+ * 客户端功能注册表：聊天作为统一主入口，其余可视化/运维视图收敛到单一「管理面板」。
  */
-import { overlayFeature } from "./overlay/index.js";
-import { agentOsFeature } from "./agent-os/index.js";
-import { researchFeature } from "./research/index.js";
+import { adminFeature } from "./admin/index.js";
 import { voiceFeature } from "./voice/index.js";
 
 export const FEATURES = [
-  overlayFeature,
-  agentOsFeature,
-  researchFeature,
+  adminFeature,
   voiceFeature,
 ];

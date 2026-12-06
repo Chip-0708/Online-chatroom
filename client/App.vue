@@ -423,7 +423,7 @@ function onComposerKeydown(event) {
 
       <nav class="sidebar-content" aria-label="选择会话">
         <section class="nav-section">
-          <h2>公共频道</h2>
+          <h2>聊天</h2>
           <button
             type="button" class="nav-row" :class="{ selected: selected === PUBLIC_CONVERSATION }"
             :aria-current="selected === PUBLIC_CONVERSATION ? 'true' : undefined"
@@ -444,7 +444,7 @@ function onComposerKeydown(event) {
         </section>
 
         <section v-if="viewFeatures.length" class="nav-section">
-          <h2>工具</h2>
+          <h2>管理</h2>
           <button
             v-for="feature in viewFeatures" :key="feature.id" type="button" class="nav-row feature-nav"
             :class="{ selected: selected === featureKey(feature) }"
