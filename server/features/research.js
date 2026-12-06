@@ -862,6 +862,7 @@ export function createResearchFeature({
         message: {
           messageId: randomUUID(),
           conversationId: PUBLIC_CONVERSATION,
+          transient: true,
           sender: { id: 'ai:research', name: '深度研究', icon: '◈', bot: true },
           recipient: null,
           text,
@@ -1006,6 +1007,7 @@ export function createResearchFeature({
             messageId: randomUUID(),
             conversationId,
             sender: session.user,
+            transient: true,
             recipient,
             text,
             sentAt: new Date().toISOString(),

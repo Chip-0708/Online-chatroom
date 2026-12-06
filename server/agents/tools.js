@@ -9,7 +9,7 @@ export const TOOL_SCHEMAS = {
     type: 'function',
     function: {
       name: 'read_chat_history',
-      description: '读取授权范围内的聊天记录。只返回已授权成员、请求者本人以及 AI 人设的发言（未授权成员的发言会被隐藏并计数），且只包含请求者登录之后的消息；与 AI 私聊返回当前私聊记录。',
+      description: '读取授权范围内的聊天记录。只返回已授权成员、请求者本人以及 AI 人设的发言（未授权成员的发言会被隐藏并计数），且只包含请求者登录之后的消息；与 AI 私聊返回当前私聊记录。当前请求引用的消息若可读取，会另外返回在 repliedTo 字段。',
       parameters: {
         type: 'object',
         properties: {
@@ -121,52 +121,31 @@ export function createToolRegistry(context, state) {
   const allHandlers = {
     read_chat_history({ scope: reqScope = 'current', limit = 30 } = {}) {
       const count = Math.min(Math.max(Number.parseInt(limit, 10) || 30, 1), 50)
-      const since = joinedAt.get(session) ?? 0
-
-      if (reqScope === 'public' || scope === 'public') {
-        const visible = []
-        let hidden = 0
-        for (const item of publicLog) {
-          if (item.sequence <= since || item.messageId === trigger.messageId) continue
-          const allowed = isBotSender(item.senderId) || item.senderId === requester.id || consent.has(item.senderId)
-          if (allowed) visible.push(item)
-          else hidden += 1
+      const publicScope = reqScope === 'public' || scope === 'public'
+      const directScope = !publicScope && scope === 'direct'
+      const since = directScope ? 0 : joinedAt.get(session) ?? 0
+      const members = publicScope ? [...everyone()] : participants ?? [session]
+      const log = publicScope ? publicLog : directScope ? directLog(requester.id, persona.id) : privateLog(conversationId)
+      const isAuthorized = (id) => directScope || id === requester.id || consent.has(id) || isBotSender(id)
+      const describe = ({ from, text, sentAt }) => ({ from, text: clip(text, 300), sentAt })
+      const visible = []
+      let hidden = 0
+      let repliedTo
+      for (const item of log) {
+        if (item.sequence <= since || item.messageId === trigger.messageId) continue
+        if (!isAuthorized(item.senderId)) {
+          hidden += 1
+          continue
         }
-        const online = [...everyone()].map((target) => target.user).filter(Boolean)
-        return {
-          conversation: '公共聊天室',
-          authorizedMembers: online.filter((user) => user.id === requester.id || consent.has(user.id)).map((user) => user.name),
-          hidden,
-          messages: visible.slice(-count).map(({ from, text, sentAt }) => ({ from, text: clip(text, 300), sentAt })),
-        }
+        if (item.messageId === trigger.replyToId) repliedTo = describe(item)
+        visible.push(item)
       }
-
-      if (scope === 'private') {
-        const log = privateLog(conversationId)
-        const visible = []
-        let hidden = 0
-        for (const item of log) {
-          if (item.sequence <= since || item.messageId === trigger.messageId) continue
-          const allowed = isBotSender(item.senderId) || item.senderId === requester.id || consent.has(item.senderId)
-          if (allowed) visible.push(item)
-          else hidden += 1
-        }
-        const members = (participants ?? [session]).map((target) => target.user).filter(Boolean)
-        return {
-          conversation: '私聊',
-          authorizedMembers: members.filter((user) => user.id === requester.id || consent.has(user.id)).map((user) => user.name),
-          hidden,
-          messages: visible.slice(-count).map(({ from, text, sentAt }) => ({ from, text: clip(text, 300), sentAt })),
-        }
-      }
-
-      // scope === 'direct'：请求者与该人设的一对一私聊
-      const messages = directLog(requester.id, persona.id).filter((item) => item.messageId !== trigger.messageId)
       return {
-        conversation: `与 ${requester.name} 的私聊`,
-        authorizedMembers: [requester.name],
-        hidden: 0,
-        messages: messages.slice(-count).map(({ from, text, sentAt }) => ({ from, text: clip(text, 300), sentAt })),
+        conversation: publicScope ? '公共聊天室' : directScope ? `与 ${requester.name} 的私聊` : '私聊',
+        authorizedMembers: members.map((member) => member.user).filter((user) => user && isAuthorized(user.id)).map((user) => user.name),
+        hidden,
+        messages: visible.slice(-count).map(describe),
+        ...(repliedTo && { repliedTo }),
       }
     },
 

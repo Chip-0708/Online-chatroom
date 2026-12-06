@@ -100,7 +100,7 @@ export function inspectionFeature({ agentNodes }) {
       if (running.has(ownerId)) {
         session.send({ type: 'message', message: {
           messageId: randomUUID(), conversationId: message.conversationId,
-          sender, recipient: null, text: '已有一次巡检正在运行。', sentAt: new Date().toISOString(),
+          sender, recipient: null, transient: true, text: '已有一次巡检正在运行。', sentAt: new Date().toISOString(),
         } })
       } else {
         const controller = new AbortController()

@@ -45,7 +45,7 @@ async function setup(t, models = createModels({ env: {} })) {
     people[name] = { session, user }
     return people[name]
   }
-  const send = (person, to, text, assistantProvider = 'demo') => chat.handle(person.session, { type: 'send', payload: { to, text, assistantProvider } })
+  const send = (person, to, text, assistantProvider = 'demo', replyToId) => chat.handle(person.session, { type: 'send', payload: { to, text, assistantProvider, replyToId } })
   return { chat, people, join, send }
 }
 
@@ -344,4 +344,61 @@ test('触发范围隔离与私聊 @小火人 离线取消：公开不触发 @小
   assert.equal(seenSignal.aborted, true)
   const cancelled = await alice.session.waitFor((event) => event.type === 'ai:agent' && event.characterId === SPARK.id && event.status === 'cancelled')
   assert.equal(cancelled.status, 'cancelled')
+})
+
+
+test('不同群成员可以回复同一个 Agent 并延续它的答复', async (t) => {
+  const prompts = []
+  const models = {
+    defaultAssistant: 'openai',
+    catalog: [{ id: 'openai', name: 'OpenAI', model: 'test', available: true }],
+    async chat(id, { messages }) {
+      prompts.push(structuredClone(messages))
+      const history = messages.find((entry) => entry.role === 'tool')
+      if (history) return { content: '群聊回复', toolCalls: [] }
+      return { content: '', toolCalls: [{ id: 'read', name: 'read_chat_history', arguments: '{"limit":1}' }] }
+    },
+  }
+  const { join, send } = await setup(t, models)
+  const alice = await join('Alice')
+  const bob = await join('Bob')
+  const carol = await join('Carol')
+  await send(alice, null, '@群聊助手 帮我检查计划', 'openai')
+  const first = await alice.session.waitFor((event) => agentDone(event) && event.requestedBy === 'Alice')
+  assert.equal(first.status, 'done')
+  const answer = await bob.session.waitFor((event) => event.type === 'message' && event.message.messageId === first.messageId)
+  const initialQuestion = alice.session.events.find((event) => event.type === 'message' && event.message.sender.id === alice.user.id)
+  assert.equal(answer.message.replyToId, initialQuestion.message.messageId)
+
+  await send(alice, null, '成员的另一个未授权话题', 'openai')
+  await send(carol, null, '另一个未授权话题', 'openai')
+  await send(bob, null, '再解释一步', 'openai', first.messageId)
+  const followup = await carol.session.waitFor((event) => agentDone(event) && event.requestedBy === 'Bob')
+  const question = await alice.session.waitFor((event) => event.type === 'message' && event.message.text === '再解释一步')
+  const secondAnswer = await carol.session.waitFor((event) => event.type === 'message' && event.message.messageId === followup.messageId)
+  assert.equal(followup.characterId, GROUP_HELPER.id)
+  assert.equal(question.message.replyToId, first.messageId)
+  assert.equal(secondAnswer.message.replyToId, question.message.messageId)
+  assert.equal(followup.steps[0].result.repliedTo.text, answer.message.text)
+  const modelHistory = JSON.parse(prompts.at(-1).find((entry) => entry.role === 'tool').content)
+  assert.equal(modelHistory.repliedTo.text, answer.message.text)
+  assert.doesNotMatch(JSON.stringify(prompts), /未授权话题/)
+})
+
+test('服务端只接受当前会话内的消息引用', async (t) => {
+  const { join, send } = await setup(t)
+  const alice = await join('Alice')
+  const bob = await join('Bob')
+  const carol = await join('Carol')
+  await send(alice, bob.user.id, '私聊内容')
+  const original = await bob.session.waitFor((event) => event.type === 'message' && event.message.text === '私聊内容')
+  const replyTo = original.message.messageId
+  for (const [sender, recipient] of [[alice, null], [bob, carol.user.id], [carol, alice.user.id]]) {
+    await assert.rejects(send(sender, recipient, '跨会话引用', 'demo', replyTo), { code: 'INVALID_REPLY' })
+  }
+  await assert.rejects(send(bob, alice.user.id, '不存在的引用', 'demo', 'missing'), { code: 'INVALID_REPLY' })
+  await send(bob, alice.user.id, '在私聊原地回复', 'demo', replyTo)
+  const reply = await alice.session.waitFor((event) => event.type === 'message' && event.message.text === '在私聊原地回复')
+  assert.equal(reply.message.replyToId, replyTo)
+  assert.equal(carol.session.events.some((event) => event.type === 'message'), false)
 })

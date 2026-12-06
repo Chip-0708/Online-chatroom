@@ -38,6 +38,9 @@ export function openAccounts(path) {
     INSERT OR IGNORE INTO messages (message_id, conversation_id, sender_id, recipient_id, payload, sent_at)
     VALUES (?, ?, ?, ?, ?, ?)
   `)
+  const selectInConversation = database.prepare(`
+    SELECT payload FROM messages WHERE message_id = ? AND conversation_id = ?
+  `)
   const selectForUser = database.prepare(`
     SELECT payload FROM messages
     WHERE conversation_id = ? OR sender_id = ? OR recipient_id = ?
@@ -74,6 +77,11 @@ export function openAccounts(path) {
         JSON.stringify(message),
         message.sentAt ?? new Date().toISOString(),
       )
+    },
+
+    findMessageInConversation(messageId, conversationId) {
+      const row = selectInConversation.get(messageId, conversationId)
+      return row ? JSON.parse(row.payload) : null
     },
 
     recentMessagesForUser(userId, publicConversationId = 'room:general', limit = 150) {

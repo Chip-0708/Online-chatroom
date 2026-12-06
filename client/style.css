@@ -146,6 +146,12 @@ button:enabled:is(:active, [aria-pressed='true']) {
 .message-author, .ai-question-meta strong { font-size: .875rem; font-weight: 600; }
 .message-meta time, .tool-ms, .agent-typing { color: var(--muted); font: .75rem/1.625 var(--font-mono); }
 .message-content p, .ai-question p, .ai-node-text, .ai-assignment { white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-reply { padding: .12rem .4rem; margin-inline-start: auto; }
+.message-reference { display: grid; width: fit-content; max-width: 100%; min-width: 0; gap: .1rem; margin: .25rem 0; padding: .28rem .55rem; text-align: start; color: var(--muted); background: var(--surface-2); border: 0; border-inline-start: 1px solid var(--accent); font-size: .8125rem; }
+.message-reference strong { color: var(--accent); }
+.message-reference span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.composer-reply { display: flex; align-items: center; gap: .5rem; }
+.composer-reply .message-reference { flex: 1; }
 .tool-log { margin-top: .5rem; font-size: .8125rem; }
 summary { cursor: pointer; }
 .tool-log ol { padding-inline-start: 1.5rem; }

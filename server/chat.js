@@ -93,7 +93,14 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
 
     const { user } = session
     const to = payload.to
-    const providerId = payload.assistantProvider ?? 'demo'
+    const providerId = payload.assistantProvider ?? models.defaultAssistant
+    const { replyToId } = payload
+    function resolveReply(conversationId) {
+      if (replyToId === undefined) return null
+      const referenced = typeof replyToId === 'string' && accounts.findMessageInConversation?.(replyToId, conversationId)
+      if (!referenced) throw new ChatError('INVALID_REPLY', '找不到当前会话中被引用的消息。')
+      return referenced
+    }
 
     // 私聊 AI 角色：消息只回给发送者，由角色模块生成回复。
     if (isAiCharacterId(to)) {
@@ -101,13 +108,16 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
       if (!targetCharacter) {
         throw new ChatError('INVALID_RECIPIENT', '找不到这个 AI 角色。')
       }
+      const conversationId = privateConversationId(user.id, to)
+      const repliedTo = resolveReply(conversationId)
       const message = {
         messageId: randomUUID(),
-        conversationId: privateConversationId(user.id, to),
+        conversationId,
         sender: user,
         recipient: { id: targetCharacter.id, name: targetCharacter.name, icon: targetCharacter.icon, bot: true },
         text,
         sentAt: new Date().toISOString(),
+        ...(repliedTo && { replyToId }),
       }
       if (chatCommands.some((module) => module.onChatCommand(session, message))) return
       accounts.saveMessage?.(message)
@@ -129,6 +139,7 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
       conversationId = privateConversationId(user.id, recipient.user.id)
     }
 
+    const repliedTo = resolveReply(conversationId)
     const event = {
       type: 'message',
       message: {
@@ -138,6 +149,7 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
         recipient: recipient?.user ?? null,
         text,
         sentAt: new Date().toISOString(),
+        ...(repliedTo && { replyToId }),
       },
     }
     if (chatCommands.some((module) => module.onChatCommand(session, event.message))) return
@@ -149,10 +161,10 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
     accounts.saveMessage?.(event.message)
     broadcast(event)
     if (!recipient) {
-      characters.observePublic(session, event.message, providerId)
+      characters.observePublic(session, event.message, providerId, repliedTo)
       notify('onPublicMessage', session, event.message)
     } else {
-      characters.observePrivate(session, event.message, participants, broadcast, providerId)
+      characters.observePrivate(session, event.message, participants, broadcast, providerId, repliedTo)
     }
   }
 

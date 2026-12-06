@@ -163,6 +163,7 @@ export function agentOsFeature(ctx) {
           message: {
             messageId: randomUUID(),
             conversationId: PUBLIC_CONVERSATION,
+            transient: true,
             sender: { id: "ai:agent-os", name: "Agent OS", icon: "⌘", bot: true },
             recipient: null,
             text: `你的分布式节点（仅本人可见）：\n${lines.join("\n")}\n直接 @若叶睦 即可用自然语言调度这些节点。`,
@@ -178,6 +179,7 @@ export function agentOsFeature(ctx) {
           message: {
             messageId: randomUUID(),
             conversationId: PUBLIC_CONVERSATION,
+            transient: true,
             sender: { id: "ai:agent-os", name: "Rustack 覆盖网络", icon: "◎", bot: true },
             recipient: null,
             text: `覆盖网络 ${snap.network} · 在线 ${snap.nodes?.length ?? 0} 节点：${nodes}\n转发 ${st.forwarded ?? 0} 包 · ICMP ${st.icmp ?? 0} · 丢弃 ${Object.values(st.dropped ?? {}).reduce((a, b) => a + b, 0)}`,

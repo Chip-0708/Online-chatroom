@@ -28,7 +28,7 @@ export function parseArguments(raw) {
 }
 
 // 本地演示：没有云端模型时，按人设与规则决定下一步调用哪个工具。工具仍由服务端真实执行。
-export function makeDemoPlanner(persona) {
+export function makeDemoPlanner(persona, { followup = false } = {}) {
   const allowed = new Set(persona.tools)
 
   return function demoPlanner(messages) {
@@ -120,7 +120,7 @@ export function makeDemoPlanner(persona) {
 
     // 若叶睦及其他人设的默认演示逻辑
     if (!lastTool) {
-      if (wantsSummary && allowed.has('read_chat_history')) {
+      if ((wantsSummary || followup) && allowed.has('read_chat_history')) {
         const scope = /群|公共|大家/.test(instruction) ? 'public' : 'current'
         return call('read_chat_history', { scope, limit: 30 })
       }
@@ -167,6 +167,12 @@ export function makeDemoPlanner(persona) {
 const BOT_NAMES = new Set(PERSONAS.map((persona) => persona.name))
 function isBotName(name) {
   return BOT_NAMES.has(name)
+}
+
+function personaForReply(message, scope) {
+  const persona = getPersona(message?.sender.id)
+  if (persona?.triggers.mentionScopes.includes(scope)) return persona
+  return null
 }
 
 export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMessage, log = console.log }) {
@@ -232,6 +238,8 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
       text,
       sentAt: new Date().toISOString(),
       agentRunId: runId,
+      replyToId: context.trigger.messageId,
+      ...(context.ownerOnly && { transient: true }),
     }
     const entry = {
       sequence: ++counters.sequence,
@@ -273,6 +281,8 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
     } else {
       scene = `当前会话：你和 ${requester.name} 的私聊。`
     }
+
+    if (trigger.replyToId) scene += ' 当前请求引用了一条消息。需要使用被引用内容时，通过 read_chat_history 的 repliedTo 字段读取。'
 
     const messages = [{
       role: 'system',
@@ -374,7 +384,7 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
     const registry = createToolRegistry(context, sharedState)
     const messages = buildMessages(context)
     const { signal } = context.controller
-    const planner = makeDemoPlanner(context.persona)
+    const planner = makeDemoPlanner(context.persona, { followup: Boolean(context.trigger.replyToId) })
     try {
       for (let step = 0; step < MAX_STEPS && !context.posted; step += 1) {
         const reply = await models.chat(context.provider.id, {
@@ -530,7 +540,7 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
     },
 
     // 公共消息：全部进入公共日志，匹配公共人设 @ 触发统一运行时。
-    observePublic(session, message, providerId) {
+    observePublic(session, message, providerId, repliedTo) {
       remember(publicLog, {
         sequence: ++counters.sequence,
         messageId: message.messageId,
@@ -540,13 +550,13 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
         sentAt: message.sentAt,
       }, PUBLIC_LOG_LIMIT)
       if (message.conversationId !== PUBLIC_CONVERSATION) return null
-      const matched = matchMention(message.text, 'public')
-      if (!matched) return null
-      return start(session, matched.persona, message, { scope: 'public', providerId })
+      const persona = matchMention(message.text, 'public')?.persona ?? personaForReply(repliedTo, 'public')
+      if (!persona) return null
+      return start(session, persona, message, { scope: 'public', providerId })
     },
 
     // 真人一对一私聊消息：进入该私聊日志，匹配私聊人设 @（如 @小火人）触发统一运行时。
-    observePrivate(session, message, participants, broadcast, providerId) {
+    observePrivate(session, message, participants, broadcast, providerId, repliedTo) {
       remember(privateLog(message.conversationId), {
         sequence: ++counters.sequence,
         messageId: message.messageId,
@@ -555,9 +565,9 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
         text: message.text,
         sentAt: message.sentAt,
       }, PRIVATE_LOG_LIMIT)
-      const matched = matchMention(message.text, 'private')
-      if (!matched) return null
-      return start(session, matched.persona, message, { scope: 'private', providerId, participants, broadcast })
+      const persona = matchMention(message.text, 'private')?.persona ?? personaForReply(repliedTo, 'private')
+      if (!persona) return null
+      return start(session, persona, message, { scope: 'private', providerId, participants, broadcast })
     },
 
     // 私聊任意 AI 人设：每条消息都会得到回复。

@@ -28,6 +28,7 @@ const users = ref([])
 const privateChats = reactive(new Map())
 const messages = reactive(new Map())
 const drafts = reactive(new Map())
+const replyTargets = reactive(new Map())
 const sendErrors = reactive(new Map())
 const selected = ref(PUBLIC_CONVERSATION)
 const messageList = ref(null)
@@ -77,6 +78,8 @@ const activeRun = computed(() => {
 })
 const characterMention = MUTSUMI.mention
 const currentMessages = computed(() => messages.get(selected.value) ?? [])
+const messagesById = computed(() => new Map(currentMessages.value.map((message) => [message.messageId, message])))
+const replyTarget = computed(() => replyTargets.get(selected.value))
 const assistant = computed(() => SOCIAL_ASSISTANTS[activeChat.value.peer ? 'private' : 'public'])
 const draft = computed({
   get: () => drafts.get(selected.value) ?? '',
@@ -122,6 +125,7 @@ function resetSession() {
   privateChats.clear()
   messages.clear()
   drafts.clear()
+  replyTargets.clear()
   sendErrors.clear()
   agentRuns.clear()
   agentErrors.clear()
@@ -321,18 +325,38 @@ async function logout() {
   resetSession()
 }
 
+function replyTo(message) {
+  replyTargets.set(selected.value, message)
+  composer.value?.focus()
+}
+
+function revealMessage(messageId) {
+  const message = document.getElementById(`message-${messageId}`)
+  message?.focus({ preventScroll: true })
+  message?.scrollIntoView({ block: 'center' })
+}
+
 async function sendMessage() {
   const text = draft.value
   if (!text.trim() || sending.value) return
   const account = user.value
   const { id, peer } = activeChat.value
+  const quoted = replyTarget.value
   sending.value = true
   sendErrors.delete(id)
   try {
-    const response = await window.chat.send({ to: peer?.id ?? null, text, assistantProvider: assistantProvider.value })
+    const response = await window.chat.send({
+      to: peer?.id ?? null,
+      text,
+      assistantProvider: assistantProvider.value,
+      replyToId: quoted?.messageId,
+    })
     if (user.value !== account) return
     if (!response.ok) sendErrors.set(id, response.message)
-    else if (drafts.get(id) === text) drafts.delete(id)
+    else {
+      if (drafts.get(id) === text) drafts.delete(id)
+      if (replyTargets.get(id) === quoted) replyTargets.delete(id)
+    }
   } catch {
     if (user.value === account) sendErrors.set(id, '发送失败，请重试。')
   } finally {
@@ -361,6 +385,10 @@ provide('app', {
 })
 
 function onComposerKeydown(event) {
+  if (event.key === 'Escape' && replyTarget.value) {
+    replyTargets.delete(selected.value)
+    return
+  }
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return
   event.preventDefault()
   void sendMessage()
@@ -571,7 +599,7 @@ function onComposerKeydown(event) {
           <div class="empty-chat-mark" aria-hidden="true">{{ activeChat.peer ? activeChat.name[0].toUpperCase() : '#' }}</div>
           <p>还没有消息</p>
         </div>
-        <article v-for="message in currentMessages" :key="message.messageId" class="message"
+        <article v-for="message in currentMessages" :id="`message-${message.messageId}`" :key="message.messageId" class="message" tabindex="-1"
           :class="{ 'message-bot': message.sender.bot, 'message-self': message.sender.id === user.id }">
           <span class="avatar" :class="{ self: message.sender.id === user.id, bot: message.sender.bot }" aria-hidden="true">
             {{ senderAvatar(message.sender) }}
@@ -581,7 +609,15 @@ function onComposerKeydown(event) {
               <span class="message-author">{{ message.sender.name }}</span>
               <span v-if="message.sender.bot" class="tag">AI</span>
               <time :datetime="message.sentAt">{{ timeFormat.format(new Date(message.sentAt)) }}</time>
+              <button v-if="message.text && !message.transient" type="button" class="link-button message-reply"
+                :aria-label="`回复 ${message.sender.name} 的消息`" @click="replyTo(message)">回复</button>
             </header>
+            <button v-if="messagesById.has(message.replyToId)" type="button" class="message-reference"
+              @click="revealMessage(message.replyToId)">
+              <strong>{{ messagesById.get(message.replyToId).sender.name }}</strong>
+              <span>{{ messagesById.get(message.replyToId).text }}</span>
+            </button>
+            <span v-else-if="message.replyToId" class="message-reference">引用的消息未加载</span>
             <p v-if="message.text">{{ message.text }}</p>
             <component :is="feature.messageAction" v-for="feature in messageFeatures" :key="feature.id" :message="message" />
             <details v-if="runFor(message)" class="tool-log">
@@ -615,6 +651,13 @@ function onComposerKeydown(event) {
         <p v-if="agentErrors.has(selected)" role="alert" class="error-text">{{ agentErrors.get(selected) }}</p>
         <p v-if="sendErrors.has(selected)" role="alert" class="error-text">{{ sendErrors.get(selected) }}</p>
         <div class="composer-box">
+          <div v-if="replyTarget" class="composer-reply">
+            <div class="message-reference">
+              <strong>回复 {{ replyTarget.sender.name }}</strong>
+              <span>{{ replyTarget.text }}</span>
+            </div>
+            <button type="button" class="link-button" aria-label="取消回复" @click="replyTargets.delete(selected)">取消</button>
+          </div>
           <textarea
             ref="composer" v-model="draft" rows="2" maxlength="2000" aria-label="消息内容"
             :placeholder="isBotChat ? '和若叶睦说话' : activeChat.peer ? '发送私聊消息' : '发送到公共聊天室'"
