@@ -1,76 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { Annotation, END, Send, START, StateGraph } from '@langchain/langgraph'
+import { PUBLIC_SOURCES, searchPublicSource } from '../public-search.js'
 import { PUBLIC_CONVERSATION, privateConversationId } from '../../shared/messages.js'
 
 const MAX_TOPIC_LEN = 320
 const MAX_CONCURRENT_RUNS = 2
 const MAX_HISTORY_PER_USER = 12
-const FETCH_TIMEOUT_MS = 10_000
 const MAX_RUN_EVIDENCE = 14
 const REPORT_MAX_BYTES = 12000
 
-const SOURCES = ['arxiv', 'github', 'huggingface']
 const RESEARCH_STATE = Annotation.Root({
   branches: Annotation(),
   results: Annotation({ reducer: (previous, next) => previous.concat(next), default: () => [] }),
 })
 const STAGE_ORDER = ['planner', 'researcher', 'verifier', 'synthesizer']
-
-function decodeXmlEntities(text) {
-  return String(text ?? '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&apos;/g, "'")
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function normalizeArxivId(raw) {
-  const value = String(raw ?? '').trim()
-  const match = value.match(/(?:abs\/|pdf\/)?([0-9]{4}\.[0-9]{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Z]{2})?\/\d{7}(?:v\d+)?)/i)
-  return match ? match[1] : value.replace(/^https?:\/\/arxiv\.org\/abs\//i, '').replace(/\.pdf$/i, '')
-}
-
-/**
- * 解析 arXiv Atom XML 响应，生成带 alphaXiv 链接的论文证据列表。
- */
-export function parseArxivXml(xml, limit = 6) {
-  if (typeof xml !== 'string' || !xml.includes('<entry>')) return []
-  const entries = xml.match(/<entry>[\s\S]*?<\/entry>/g) ?? []
-  const results = []
-  for (const entry of entries) {
-    if (results.length >= limit) break
-    const rawId = entry.match(/<id>([\s\S]*?)<\/id>/)?.[1] ?? ''
-    const title = decodeXmlEntities(entry.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? '').slice(0, 160)
-    const summary = decodeXmlEntities(entry.match(/<summary>([\s\S]*?)<\/summary>/)?.[1] ?? '')
-    const published = (entry.match(/<published>([\s\S]*?)<\/published>/)?.[1] ?? '').trim()
-    const year = published.slice(0, 4) || 'N/A'
-    const authors = [...entry.matchAll(/<author>[\s\S]*?<name>([\s\S]*?)<\/name>[\s\S]*?<\/author>/g)]
-      .map((m) => decodeXmlEntities(m[1]))
-      .filter(Boolean)
-      .slice(0, 5)
-    const arxivId = normalizeArxivId(rawId)
-    if (!title || !arxivId) continue
-    const baseId = arxivId.replace(/v\d+$/i, '')
-    results.push({
-      id: `arxiv:${baseId}`,
-      source: 'arxiv',
-      arxivId: baseId,
-      title,
-      authors,
-      year,
-      published,
-      summary: summary.slice(0, 420),
-      url: `https://www.alphaxiv.org/abs/${baseId}`,
-      arxivUrl: `https://arxiv.org/abs/${baseId}`,
-      alphaxivUrl: `https://www.alphaxiv.org/abs/${baseId}`,
-    })
-  }
-  return results
-}
 
 function extractKeywords(topic) {
   const clean = String(topic ?? '').trim()
@@ -139,7 +82,7 @@ function sanitizePlan(parsed, fallback) {
   const tasks = parsed.tasks.flatMap((item) => {
     const question = typeof item?.question === 'string' ? item.question.trim().slice(0, 160) : ''
     const query = typeof item?.query === 'string' ? item.query.trim().slice(0, 120) : ''
-    if (!question || !query || !SOURCES.includes(item.source)) return []
+    if (!question || !query || !PUBLIC_SOURCES.includes(item.source)) return []
     return [{ source: item.source, question, query }]
   }).slice(0, 4)
   if (tasks.length < 2) return fallback
@@ -396,75 +339,6 @@ function dedupeEvidence(items) {
   return [...map.values()]
 }
 
-async function fetchWithTimeout(fetcher, url, options = {}, signal) {
-  const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS)
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
-  return fetcher(url, { ...options, signal: combined })
-}
-
-async function searchArxiv(query, { fetcher, signal, limit = 5 }) {
-  const q = encodeURIComponent(query)
-  const url = `https://export.arxiv.org/api/query?search_query=all:${q}&start=0&max_results=${limit}&sortBy=relevance&sortOrder=descending`
-  const res = await fetchWithTimeout(fetcher, url, {
-    headers: { 'User-Agent': 'Wired-DeepResearch/1.0 (mailto:research@wired.local)' },
-  }, signal)
-  if (!res.ok) throw new Error(`arXiv HTTP ${res.status}`)
-  const xml = await res.text()
-  return parseArxivXml(xml, limit)
-}
-
-async function searchGithub(query, { fetcher, signal, env, limit = 4 }) {
-  const q = encodeURIComponent(query)
-  const url = `https://api.github.com/search/repositories?q=${q}&sort=stars&order=desc&per_page=${limit}`
-  const headers = {
-    Accept: 'application/vnd.github+json',
-    'User-Agent': 'Wired-DeepResearch/1.0',
-  }
-  const token = env?.GITHUB_TOKEN?.trim()
-  if (token) headers.Authorization = `Bearer ${token}`
-  const res = await fetchWithTimeout(fetcher, url, { headers }, signal)
-  if (!res.ok) throw new Error(`GitHub HTTP ${res.status}`)
-  const data = await res.json()
-  const items = Array.isArray(data?.items) ? data.items : []
-  return items.slice(0, limit).map((repo) => ({
-    id: `github:${repo.full_name ?? repo.id}`,
-    source: 'github',
-    title: String(repo.full_name || repo.name || 'unknown').slice(0, 160),
-    summary: String(repo.description ?? '').slice(0, 320),
-    stars: Number(repo.stargazers_count ?? 0),
-    forks: Number(repo.forks_count ?? 0),
-    language: repo.language || '',
-    updatedAt: repo.updated_at || '',
-    url: repo.html_url || `https://github.com/${repo.full_name}`,
-  }))
-}
-
-async function searchHuggingFace(query, { fetcher, signal, limit = 4 }) {
-  const q = encodeURIComponent(query)
-  const url = `https://huggingface.co/api/models?search=${q}&sort=downloads&direction=-1&limit=${limit}`
-  const res = await fetchWithTimeout(fetcher, url, {
-    headers: { 'User-Agent': 'Wired-DeepResearch/1.0' },
-  }, signal)
-  if (!res.ok) throw new Error(`HuggingFace HTTP ${res.status}`)
-  const items = await res.json()
-  if (!Array.isArray(items)) return []
-  return items.slice(0, limit).map((model) => {
-    const modelId = model.id || model.modelId || 'unknown'
-    return {
-      id: `hf:${modelId}`,
-      source: 'huggingface',
-      title: String(modelId).slice(0, 160),
-      summary: model.pipeline_tag
-        ? `任务类型：${model.pipeline_tag} · 标签：${(model.tags ?? []).slice(0, 4).join(', ')}`
-        : `标签：${(model.tags ?? []).slice(0, 5).join(', ')}`,
-      downloads: Number(model.downloads ?? 0),
-      likes: Number(model.likes ?? 0),
-      pipelineTag: model.pipeline_tag || '',
-      url: `https://huggingface.co/${modelId}`,
-    }
-  })
-}
-
 function createInitialStages() {
   return STAGE_ORDER.map((id) => ({
     id,
@@ -608,8 +482,6 @@ export function createResearchFeature({
       }
     }
 
-    const searchers = { arxiv: searchArxiv, github: searchGithub, huggingface: searchHuggingFace }
-
     async function runResearchSwarm(run, tasks, { signal, limit, round }) {
       const branches = tasks.map((task, index) => ({
         ...task, branchId: `${round}-${index + 1}`, round, status: 'pending',
@@ -625,7 +497,7 @@ export function createResearchFeature({
           emitUpdate(run)
           let evidence = []
           try {
-            evidence = await searchers[branch.source](branch.query, { fetcher, signal, env, limit })
+            evidence = await searchPublicSource(branch.source, branch.query, { fetcher, signal, env, limit })
             signal.throwIfAborted()
             branch.evidenceIds = evidence.map((item) => item.id)
             if (evidence.length && run.providerId !== 'demo') {
@@ -667,7 +539,7 @@ export function createResearchFeature({
       })
       signal.throwIfAborted()
       run.evidence = dedupeEvidence([...run.evidence, ...results.flat()]).slice(0, MAX_RUN_EVIDENCE)
-      for (const source of SOURCES) {
+      for (const source of PUBLIC_SOURCES) {
         const matching = run.researchers.filter((branch) => branch.source === source)
         const ok = matching.some((branch) => branch.status === 'done')
         run.sourceStats[source] = {
@@ -774,7 +646,7 @@ export function createResearchFeature({
           emitUpdate(run)
 
           const query = verification.replanQuery
-          const tasks = SOURCES.map((source) => ({ source, query, question: `补充检索 ${run.topic}` }))
+          const tasks = PUBLIC_SOURCES.map((source) => ({ source, query, question: `补充检索 ${run.topic}` }))
           await runResearchSwarm(run, tasks, { signal, limit: maxSources, round: 2 })
           setStage(run, 'researcher', {
             detail: `含补充检索共命中 ${run.evidence.length} 条证据（arXiv ${run.sourceStats.arxiv.count} / GitHub ${run.sourceStats.github.count} / HF ${run.sourceStats.huggingface.count}）`,

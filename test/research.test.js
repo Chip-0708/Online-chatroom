@@ -3,7 +3,8 @@ import { test } from 'node:test'
 import { openAccounts } from '../server/accounts.js'
 import { createChat } from '../server/chat.js'
 import { createModels } from '../server/ai-models.js'
-import { createResearchFeature, parseArxivXml } from '../server/features/research.js'
+import { createResearchFeature } from '../server/features/research.js'
+import { parseArxivXml } from '../server/public-search.js'
 
 const PASSWORD = 'password123'
 

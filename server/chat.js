@@ -29,7 +29,7 @@ function credentials(payload, { register = false } = {}) {
   return { name, password }
 }
 
-export function createChat(accounts, models = createModels(), { agentLog, relay = null, features = FEATURES } = {}) {
+export function createChat(accounts, models = createModels(), { agentLog, relay = null, features = FEATURES, retrievalFetch } = {}) {
   const online = new Map()
   const team = createTeamChat(models)
   const agentNodes = createAgentNodes({
@@ -41,6 +41,7 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
     everyone: () => online.values(),
     logFile: agentLog,
     agentNodes,
+    retrievalFetch,
     onMessage: persistMessage,
   })
 

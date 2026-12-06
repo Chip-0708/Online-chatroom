@@ -33,10 +33,10 @@ function fakeSession() {
   return session
 }
 
-async function setup(t, models = createModels({ env: {} })) {
+async function setup(t, models = createModels({ env: {} }), options = {}) {
   const accounts = openAccounts(':memory:')
   t.after(() => accounts.close())
-  const chat = createChat(accounts, models)
+  const chat = createChat(accounts, models, options)
   const people = {}
   async function join(name) {
     const session = fakeSession()
@@ -204,7 +204,7 @@ test('工具白名单生效：群聊助手与小火人不能调用 call_node_too
   assert.equal(run.status, 'done')
   // 传给模型的工具定义中不含 list_nodes 和 call_node_tool
   const offeredTools = requests[0].tools.map((tool) => tool.function.name)
-  assert.deepEqual(offeredTools, ['read_chat_history', 'create_todo', 'list_todos', 'post_message'])
+  assert.deepEqual(offeredTools, ['read_chat_history', 'create_todo', 'list_todos', 'search_public_sources', 'post_message'])
   assert.equal(offeredTools.includes('call_node_tool'), false)
   assert.equal(offeredTools.includes('list_nodes'), false)
   // 即使模型强行发出 call_node_tool，运行时也会按白名单拦截并记录为 error
@@ -277,7 +277,7 @@ test('云端模型：执行多次工具调用，参数错误记录为失败，�
     ['post_message', 'ok', 'server'],
   ])
   assert.equal(requests.length, 3)
-  assert.deepEqual(requests[0].tools.map((tool) => tool.function.name), ['read_chat_history', 'create_todo', 'list_todos', 'list_nodes', 'discover_nodes', 'call_node_tool', 'post_message'])
+  assert.deepEqual(requests[0].tools.map((tool) => tool.function.name), ['read_chat_history', 'create_todo', 'list_todos', 'search_public_sources', 'list_nodes', 'discover_nodes', 'call_node_tool', 'post_message'])
   assert.match(requests[0].messages[0].content, /若叶睦/)
   assert.doesNotMatch(JSON.stringify(requests[0].messages), /必须经工具读取的历史/)
   assert.match(requests[2].messages.find((message) => message.tool_call_id === 'a').content, /必须经工具读取的历史/)
@@ -479,4 +479,35 @@ test('多名群成员请求同一个 Agent 时按提交顺序执行，离线成�
   const startIndex = ordered.findIndex((event) => event.runId === terminal.runId && event.status === 'running')
   const firstError = ordered.findIndex((event) => event.requestedBy === 'Alice' && event.status === 'error')
   assert.ok(firstError >= 0 && startIndex > firstError)
+})
+
+
+test('Oh My Pi 可检索公开仓库，工具回执携带真实来源和所用查询', async (t) => {
+  const requests = []
+  const models = {
+    defaultAssistant: 'omp-test',
+    catalog: [{ id: 'omp-test', name: '测试模型', model: 'fixture', available: true }],
+    async runAgent(_id, { tools, invoke }) {
+      assert.ok(tools.some((tool) => tool.function.name === 'search_public_sources'))
+      const refused = await invoke({ id: 'wrong', name: 'search_public_sources', args: { source: 'unknown', query: 'no query' } })
+      assert.equal(refused.isError, true)
+      const search = await invoke({ id: 'search', name: 'search_public_sources', args: { source: 'github', query: 'topic:instant-messaging Rust' } })
+      assert.equal(search.value.results[0].url, 'https://github.com/demo/im')
+      assert.equal(search.value.query, 'topic:instant-messaging Rust')
+      return '找到了 https://github.com/demo/im'
+    },
+  }
+  const { join, send } = await setup(t, models, { async retrievalFetch(url, options) {
+    requests.push({ url: new URL(url), headers: options.headers })
+    return Response.json({ items: [{ full_name: 'demo/im', description: 'IM implementation', html_url: 'https://github.com/demo/im' }] })
+  } })
+  const alice = await join('Alice')
+  await send(alice, null, '@群聊助手 找一些公开的 Rust IM 仓库', 'omp-test')
+  const run = await alice.session.waitFor(agentDone)
+  assert.equal(run.status, 'done', run.error)
+  assert.equal(run.steps[1].name, 'search_public_sources')
+  assert.equal(run.steps[1].result.results[0].title, 'demo/im')
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url.hostname, 'api.github.com')
+  assert.equal(requests[0].headers.Authorization, undefined)
 })

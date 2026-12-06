@@ -177,7 +177,7 @@ function personaForReply(message, scope) {
   return null
 }
 
-export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMessage, log = console.log }) {
+export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMessage, retrievalFetch, log = console.log }) {
   const consent = new Set()
   const joinedAt = new WeakMap()
   const counters = { sequence: 0, todo: 0 }
@@ -364,6 +364,7 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
     todos,
     counters,
     agentNodes,
+    retrievalFetch,
     isBotSender: isAiCharacterId,
   }
 

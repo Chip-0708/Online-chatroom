@@ -1,4 +1,5 @@
 import { hasConfirmationToken } from '../agent-nodes.js'
+import { PUBLIC_SOURCES, searchPublicSource } from '../public-search.js'
 
 const TODO_LIMIT = 50
 
@@ -52,6 +53,21 @@ export const TOOL_SCHEMAS = {
       name: 'list_todos',
       description: '列出当前会话已有的待办。',
       parameters: { type: 'object', properties: {} },
+    },
+  },
+  search_public_sources: {
+    type: 'function',
+    function: {
+      name: 'search_public_sources',
+      description: '按关键词搜索公开 arXiv 论文、GitHub 仓库或 Hugging Face 模型，返回标题、摘要及来源链接。仅在用户请求公开资料时使用，查询中不要加入聊天原文、账号信息或节点信息。',
+      parameters: {
+        type: 'object',
+        properties: {
+          source: { type: 'string', enum: PUBLIC_SOURCES },
+          query: { type: 'string', description: '与研究问题相关的短关键词，优先采用英文' },
+        },
+        required: ['source', 'query'],
+      },
     },
   },
   list_nodes: {
@@ -116,7 +132,7 @@ export function createToolRegistry(context, state) {
   const { persona, session, conversationId, scope, trigger, participants, postAs } = context
   const requester = session.user
   const allowedTools = new Set(persona.tools)
-  const { everyone, consent, joinedAt, publicLog, directLog, privateLog, todos, counters, agentNodes, isBotSender } = state
+  const { everyone, consent, joinedAt, publicLog, directLog, privateLog, todos, counters, agentNodes, isBotSender, retrievalFetch } = state
 
   const allHandlers = {
     read_chat_history({ scope: reqScope = 'current', limit = 30 } = {}) {
@@ -171,6 +187,18 @@ export function createToolRegistry(context, state) {
 
     list_todos() {
       return { todos: todos.get(conversationId) ?? [] }
+    },
+
+    async search_public_sources({ source, query } = {}) {
+      if (!PUBLIC_SOURCES.includes(source)) throw new Error('请选择支持的公开检索来源。')
+      const keywords = typeof query === 'string' ? query.trim() : ''
+      if (!keywords || keywords.length > 120) throw new Error('查询须为 1–120 个字符。')
+      const evidence = await searchPublicSource(source, keywords, { fetcher: retrievalFetch, signal: context.toolSignal })
+      return {
+        source,
+        query: keywords,
+        results: evidence.map(({ title, summary, url, arxivUrl, year, stars, downloads }) => ({ title, summary, url, arxivUrl, year, stars, downloads })),
+      }
     },
 
     list_nodes() {
