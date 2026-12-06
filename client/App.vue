@@ -214,7 +214,7 @@ function handleEvent(event) {
   } else if (event.type === 'message:update') {
     const { message } = event
     const existing = messages.get(message.conversationId)?.find((item) => item.messageId === message.messageId)
-    if (existing?.nodeOperation && message.nodeOperation) existing.nodeOperation = message.nodeOperation
+    if (existing) Object.assign(existing, message)
   } else if (event.type === 'ai:round') {
     aiRoom.value?.receive(event)
   } else if (event.type === 'ai:agent') {

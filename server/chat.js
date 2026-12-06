@@ -60,6 +60,7 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
     },
   }
   const modules = features.map((create) => create(context))
+  const chatCommands = modules.filter((module) => module.onChatCommand)
   const handlers = new Map()
   for (const module of modules) {
     for (const [type, handler] of Object.entries(module.requests ?? {})) {
@@ -108,6 +109,7 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
         text,
         sentAt: new Date().toISOString(),
       }
+      if (chatCommands.some((module) => module.onChatCommand(session, message))) return
       accounts.saveMessage?.(message)
       session.send({ type: 'message', message })
       characters.direct(session, message, providerId)
@@ -138,6 +140,7 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
         sentAt: new Date().toISOString(),
       },
     }
+    if (chatCommands.some((module) => module.onChatCommand(session, event.message))) return
     const participants = recipient ? [session, recipient] : [session]
     function broadcast(update) {
       const recipients = recipient ? participants : online.values()

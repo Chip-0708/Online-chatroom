@@ -92,6 +92,8 @@ RTT 超过 1 s 时，固定 RTO 会在确认到达之前触发 go-back-N 重传�
 
 ### Agent 节点
 
+在群聊或私聊发送 `/巡检`，系统会并行读取本人节点的系统状态、GPU 队列和待办。任务卡仅发给发起者，逐项显示实际节点、回执耗时和结果。没有可用节点或单项失败时，其余检查照常执行。
+
 在聊天中发起需要二次确认的节点操作后，发起者可在操作卡片中确认并查看回执。管理面板使用同一确认入口。课程验收步骤见 [`docs/demo-script.md`](docs/demo-script.md)。
 
 Agent 节点把一台机器的能力接入聊天室。节点从服务端下载 Rustack（`/rustack.wasm`），加入覆盖网络，经 Rustack TCP 连接 `10.0.0.2:7000`，以所有者账号接入并声明工具。工具描述与 MCP（Model Context Protocol）一致：`{ name, description, inputSchema }`。

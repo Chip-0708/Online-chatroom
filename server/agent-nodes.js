@@ -214,7 +214,7 @@ export function createAgentNodes({ onChange = () => {}, now = Date.now, random =
 
   function candidates(ownerId, capability, tool) {
     const cap = typeof capability === 'string' ? capability.trim().toLowerCase() : ''
-    return [...nodes.values()].filter(n => n.ownerId === ownerId && n.capabilities.includes(cap)
+    return [...nodes.values()].filter(n => n.ownerId === ownerId && (capability === null || n.capabilities.includes(cap))
       && (!tool || n.tools.some(t => t.name === tool)))
   }
 
@@ -414,6 +414,31 @@ export function createAgentNodes({ onChange = () => {}, now = Date.now, random =
     return running
   }
 
+  async function route(ownerId, capability, tool, args, options) {
+    validateArgs(args)
+    let pool = candidates(ownerId, capability, tool)
+    if (capability === null) pool = pool.filter((node) => node.session && readKey(tool, args, node.tools))
+    if (!pool.length) throw new ChatError('NODE_NOT_FOUND', `找不到可执行 ${tool} 的匹配节点。`)
+    const rank = Math.min(...pool.map(priority))
+    pool = pool.filter(n => priority(n) === rank)
+    let chosen = pool.find(n => {
+      const key = readKey(tool, args, n.tools)
+      return key && (n.flights.has(key) || (circuitState(n) === 'closed' && n.cache.get(key)?.until > now()))
+    })
+    if (!chosen) {
+      const [first] = pool.splice(Math.floor(random() * pool.length), 1)
+      const second = pool[Math.floor(random() * pool.length)]
+      chosen = second && compare(second, first) < 0 ? second : first
+    }
+    options?.onRoute?.(chosen.name)
+    try {
+      return await invoke(chosen, tool, args, options)
+    } catch (error) {
+      if (error instanceof ChatError) error.node = chosen.name
+      throw error
+    }
+  }
+
   return {
     list, listCapabilities, findByCapability, callDetailed: direct, prepareConfirmation, confirm,
     attach(session, owner, spec) { return register(session, owner.id, spec) },
@@ -456,27 +481,11 @@ export function createAgentNodes({ onChange = () => {}, now = Date.now, random =
     async call(ownerId, nodeName, tool, args, options) {
       return (await direct(ownerId, nodeName, tool, args, options)).result
     },
-    async callByCapability(ownerId, capability, tool, args = {}, options) {
-      validateArgs(args)
-      let pool = candidates(ownerId, capability, tool)
-      if (!pool.length) throw new ChatError('NODE_NOT_FOUND', `找不到与 ${capability} 和 ${tool} 匹配的节点。`)
-      const rank = Math.min(...pool.map(priority))
-      pool = pool.filter(n => priority(n) === rank)
-      let chosen = pool.find(n => {
-        const key = readKey(tool, args, n.tools)
-        return key && (n.flights.has(key) || (circuitState(n) === 'closed' && n.cache.get(key)?.until > now()))
-      })
-      if (!chosen) {
-        const [first] = pool.splice(Math.floor(random() * pool.length), 1)
-        const second = pool[Math.floor(random() * pool.length)]
-        chosen = second && compare(second, first) < 0 ? second : first
-      }
-      try {
-        return await invoke(chosen, tool, args, options)
-      } catch (error) {
-        if (error instanceof ChatError) error.node = chosen.name
-        throw error
-      }
+    callByCapability(ownerId, capability, tool, args = {}, options) {
+      return route(ownerId, capability ?? '', tool, args, options)
+    },
+    callReadOnly(ownerId, tool, args = {}, options) {
+      return route(ownerId, null, tool, args, options)
     },
 
     result(session, payload) {
