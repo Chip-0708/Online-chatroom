@@ -83,7 +83,7 @@
 执行命令：`source ~/.cargo/env && npm run build && npm test && npm run test:rust`
 
 - **Node.js 集成与单元测试**：**68 / 68 通过**，覆盖：
-  - 基础聊天、私聊隔离、异常断线与静默断网 20s Keepalive/R2 检测（`test/chat.test.js`、`test/silent-loss.test.js`）
+  - 基础聊天、私聊隔离、重启后历史分帧恢复、异常断线与静默断网 20s Keepalive/R2 检测（`test/chat.test.js`、`test/silent-loss.test.js`）
   - 覆盖网络中继防伪造/TTL/校验和/ICMP 与 SSE 限流清理（`test/overlay.test.js`、`test/overlay-stream.test.js`）
   - 统一 AI 人设、未授权成员发言隔离与工具白名单（`test/ai-characters.test.js`、`test/ai-models.test.js`）
   - 分布式 Agent OS 能力自发现、心跳健康路由、生态工具、聊天内确认、跨账号拒绝、重复请求、过期与节点重连（`test/agent-os.test.js`、`test/agent-nodes.test.js`）

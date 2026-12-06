@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { PUBLIC_CONVERSATION, privateConversationId } from '../shared/messages.js'
+import { MAX_FRAME_BYTES } from '../shared/frames.js'
 
 import { AI_CHARACTERS, findAiCharacter, isAiCharacterId } from '../shared/ai.js'
 import { CHARACTER_USER, createCharacters } from './ai-characters.js'
@@ -36,7 +37,12 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
       online.get(ownerId)?.send({ type: 'nodes', nodes: agentNodes.list(ownerId) })
     },
   })
-  const characters = createCharacters(models, { everyone: () => online.values(), logFile: agentLog, agentNodes })
+  const characters = createCharacters(models, {
+    everyone: () => online.values(),
+    logFile: agentLog,
+    agentNodes,
+    onMessage: (message) => accounts.saveMessage?.(message),
+  })
 
   // 功能模块（server/features/）：按请求类型分发，并接收登录、断开和公共消息事件。
   const context = {
@@ -102,6 +108,7 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
         text,
         sentAt: new Date().toISOString(),
       }
+      accounts.saveMessage?.(message)
       session.send({ type: 'message', message })
       characters.direct(session, message, providerId)
       return
@@ -136,6 +143,7 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
       const recipients = recipient ? participants : online.values()
       for (const target of recipients) if (target.isOpen()) target.send(update)
     }
+    accounts.saveMessage?.(event.message)
     broadcast(event)
     if (!recipient) {
       characters.observePublic(session, event.message, providerId)
@@ -170,6 +178,21 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
           online.set(user.id, session)
           characters.connect(session)
           publishPresence()
+          const history = accounts.recentMessagesForUser(user.id, PUBLIC_CONVERSATION, 150)
+          const frameBudget = MAX_FRAME_BYTES - Buffer.byteLength(JSON.stringify({ type: 'history', userId: user.id, messages: [] }))
+          let messages = []
+          let remaining = frameBudget
+          for (const message of history) {
+            const bytes = Buffer.byteLength(JSON.stringify(message)) + 1
+            if (messages.length && remaining < bytes) {
+              session.send({ type: 'history', userId: user.id, messages })
+              messages = []
+              remaining = frameBudget
+            }
+            messages.push(message)
+            remaining -= bytes
+          }
+          if (messages.length) session.send({ type: 'history', userId: user.id, messages })
           notify('onLogin', session)
           return user
         }

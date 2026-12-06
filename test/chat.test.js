@@ -81,11 +81,14 @@ test('三个覆盖网络节点完成注册登录、私聊、群聊及异常断�
   assert.deepEqual(await login(duplicate, 'Bob'), bobUser)
 })
 
-test('重启服务端后账号仍可登录，正常退出立即清理在线状态', { timeout: 60_000 }, async (t) => {
+test('重启服务端后账号与授权范围内的消息仍可读取，正常退出立即清理在线状态', { timeout: 60_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'socket-chat-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const databasePath = join(directory, 'accounts.sqlite')
   let user
+  let watcher
+  const publicTexts = Array.from({ length: 12 }, (_, index) => `${index} ${'中文'.repeat(990)}`)
+  const privateText = '这条重启后仍只有 Alice 和 Watcher 可见。'
   for (const registering of [true, false]) {
     await t.test(registering ? '首次启动' : '重启后', async (round) => {
       const overlay = await startOverlay(round, { databasePath })
@@ -98,8 +101,21 @@ test('重启服务端后账号仍可登录，正常退出立即清理在线状�
       } else {
         assert.deepEqual(await login(client, 'alice'), user)
       }
-      await login(observer, 'Watcher')
+      watcher = await login(observer, 'Watcher')
       await observer.waitFor(hasOnlineCount(2))
+      if (registering) {
+        for (const text of publicTexts) assert.equal((await client.request('send', { to: null, text })).ok, true)
+        assert.equal((await client.request('send', { to: watcher.id, text: privateText })).ok, true)
+      } else {
+        const restored = observer.events.filter((event) => event.type === 'history')
+        assert.ok(restored.length >= 2)
+        assert.deepEqual(restored.flatMap((event) => event.messages.map((message) => message.text)), [...publicTexts, privateText])
+        const outsider = await overlay.openClient()
+        assert.equal((await outsider.request('register', { name: 'Carol', password })).ok, true)
+        await login(outsider, 'Carol')
+        assert.deepEqual(outsider.events.filter((event) => event.type === 'history').flatMap((event) => event.messages.map((message) => message.text)), publicTexts)
+        await outsider.disconnect()
+      }
       // 正常退出发送 FIN，服务端不等 keepalive 即可移除在线状态。
       const startedAt = Date.now()
       await client.disconnect()
