@@ -29,7 +29,10 @@ export function joinOverlay(module, url, { label } = {}) {
           send: (packet) => socket.readyState === WebSocket.OPEN && socket.send(packet),
           close: () => socket.close(),
         })
-        socket.onclose = () => node.emit('offline')
+        socket.onclose = () => {
+          node.close()
+          node.emit('offline')
+        }
         resolve({ node, lease })
         return
       }

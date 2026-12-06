@@ -101,8 +101,10 @@ export class OverlayNode extends Emitter {
 
   close() {
     clearInterval(this.timer)
+    const link = this.link
+    this.link = null
     for (const connection of this.connections.values()) this.#finish(connection, new Error('节点已关闭'))
-    this.link?.close()
+    link?.close()
   }
 
   #tick() {

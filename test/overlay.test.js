@@ -63,3 +63,19 @@ test('状态接口列出在线节点，节点断开后移除路由', async (t) =
   await delay(200)
   assert.equal(overlay.server.relay.snapshot().nodes.length, 1)
 })
+
+test('中继链路关闭时，节点释放现有 TCP 连接而无需等待 keepalive', { timeout: 5000 }, async (t) => {
+  const overlay = await startOverlay(t)
+  const client = await overlay.openClient()
+  const peer = await overlay.openClient()
+  await client.request('register', { name: 'Alice', password: 'fixture-password' })
+  assert.equal((await client.request('login', { name: 'Alice', password: 'fixture-password' })).ok, true)
+  assert.equal(client.node.connections.size, 1)
+  await new Promise((resolve) => {
+    client.node.once('offline', resolve)
+    client.node.link.close()
+  })
+  assert.equal(client.node.connections.size, 0)
+  assert.ok(client.events.some((event) => event.type === 'disconnected'))
+  assert.ok((await peer.request('register', { name: 'Bob', password: 'fixture-password' })).ok)
+})
