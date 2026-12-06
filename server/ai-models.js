@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { ChatError } from './chat-error.js'
+import { runOmp } from './agents/omp.js'
 
 const definitions = [
   { id: 'deepseek', name: 'DeepSeek', url: 'https://api.deepseek.com/chat/completions', keys: ['DEEPSEEK_API_KEY'], modelKey: 'DEEPSEEK_MODEL', model: 'deepseek-flash', thinkingSwitch: true },
@@ -40,6 +41,20 @@ export function createModels({ env = process.env, fetcher = globalThis.fetch } =
   }))
   const defaultAssistant = catalog.find((item) => item.available && !item.demo)?.id ?? demo.id
   let active = 0
+  let activeAgents = 0
+  const ompBinary = env.AGENT_OMP_BIN?.trim()
+
+  async function runAgent(id, options) {
+    const provider = providers.find((item) => item.id === id && item.available)
+    if (!provider) throw new ChatError('MODEL_UNAVAILABLE', '所选模型尚未在服务端配置。')
+    if (activeAgents >= 2) throw new ChatError('AI_BUSY', 'Oh My Pi 当前有两个请求在执行，请稍后再试。')
+    activeAgents += 1
+    try {
+      return await runOmp({ ...options, binary: ompBinary, provider })
+    } finally {
+      activeAgents -= 1
+    }
+  }
 
   // 发出一次 Chat Completions 请求，返回 choices[0].message。
   async function post(id, body, signal) {
@@ -123,5 +138,5 @@ export function createModels({ env = process.env, fetcher = globalThis.fetch } =
     return { content: typeof message.content === 'string' ? message.content.trim() : '', toolCalls }
   }
 
-  return { catalog, defaultAssistant, complete, chat }
+  return { catalog, defaultAssistant, complete, chat, ...(ompBinary && { runAgent }) }
 }

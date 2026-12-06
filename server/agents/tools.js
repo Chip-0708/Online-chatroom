@@ -233,7 +233,7 @@ export function createToolRegistry(context, state) {
       const target = typeof node === 'string' ? node.trim() : ''
       const route = typeof capability === 'string' ? capability.trim().toLowerCase() : ''
       if (!target && !route) throw new Error('须提供 node（节点名）或 capability（能力标签）。')
-      const options = { signal: context.controller.signal }
+      const options = { signal: context.toolSignal }
       const routed = target
         ? await agentNodes.callDetailed(requester.id, target, tool, args ?? {}, options)
         : await agentNodes.callByCapability(requester.id, route, tool, args ?? {}, options)

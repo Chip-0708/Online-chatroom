@@ -402,3 +402,36 @@ test('服务端只接受当前会话内的消息引用', async (t) => {
   assert.equal(reply.message.replyToId, replyTo)
   assert.equal(carol.session.events.some((event) => event.type === 'message'), false)
 })
+
+test('Oh My Pi 复用群聊授权、真实待办和正式消息写入口', async (t) => {
+  const models = {
+    defaultAssistant: 'omp-test',
+    catalog: [{ id: 'omp-test', name: '测试模型', model: 'fixture', available: true }],
+    async runAgent(id, { system, input, tools, invoke }) {
+      assert.equal(id, 'omp-test')
+      assert.match(system, /群聊助手/)
+      assert.match(input, /创建待办/)
+      assert.ok(tools.every((tool) => tool.function.name !== 'call_node_tool'))
+      const history = await invoke({ id: 'history', name: 'read_chat_history', args: {} })
+      assert.equal(history.isError, false)
+      assert.equal(history.value.hidden, 1)
+      assert.deepEqual(history.value.messages.map((message) => message.from), ['Alice'])
+      const todo = await invoke({ id: 'todo', name: 'create_todo', args: { items: [{ task: '完成联调' }] } })
+      assert.equal(todo.value.created[0].task, '完成联调')
+      const posted = await invoke({ id: 'post', name: 'post_message', args: { text: '已创建待办' } })
+      assert.equal(posted.terminal, true)
+      return ''
+    },
+  }
+  const { join, send } = await setup(t, models)
+  const alice = await join('Alice')
+  const bob = await join('Bob')
+  await send(alice, null, '我负责联调')
+  await send(bob, null, '未授权内容')
+  await send(alice, null, '@群聊助手 创建待办', 'omp-test')
+  const run = await bob.session.waitFor(agentDone)
+  assert.equal(run.status, 'done', run.error)
+  assert.equal(run.engine, 'omp')
+  assert.deepEqual(run.steps.map((step) => step.name), ['read_chat_history', 'create_todo', 'post_message'])
+  assert.equal(bob.session.events.find((event) => event.message?.messageId === run.messageId).message.text, '已创建待办')
+})

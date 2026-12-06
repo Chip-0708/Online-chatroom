@@ -9,6 +9,7 @@ const PUBLIC_LOG_LIMIT = 200
 const DIRECT_LOG_LIMIT = 60
 const PRIVATE_LOG_LIMIT = 60
 const MAX_STEPS = 6
+const OMP_TIMEOUT_MS = 120_000
 const TRIGGER_COOLDOWN = 1500
 
 const TASK_PATTERN = /(要|需要|记得|负责|截止|之前|明天|后天|下周|周[一二三四五六日天]|提交|完成|准备|交|todo|待办)/i
@@ -302,6 +303,7 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
       characterName: context.persona.name,
       characterIcon: context.persona.icon,
       requestedBy: context.session.user.name,
+      engine: context.engine,
       provider: context.provider.name,
       model: context.provider.model,
       status: context.status,
@@ -341,6 +343,7 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
       characterId: context.persona.id,
       conversationId: context.conversationId,
       requestedBy: context.session.user.name,
+      engine: context.engine,
       model: `${context.provider.id}/${context.provider.model}`,
       ...step,
     }
@@ -381,49 +384,67 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
         },
       })
     }
+    const { signal } = context.controller
+    const deadline = context.engine === 'omp' ? AbortSignal.timeout(OMP_TIMEOUT_MS) : null
+    context.toolSignal = deadline ? AbortSignal.any([signal, deadline]) : signal
     const registry = createToolRegistry(context, sharedState)
     const messages = buildMessages(context)
-    const { signal } = context.controller
-    const planner = makeDemoPlanner(context.persona, { followup: Boolean(context.trigger.replyToId) })
+    async function invoke({ id, name, args, raw }) {
+      context.toolSignal.throwIfAborted()
+      const started = Date.now()
+      const nodeTool = NODE_TOOLS.has(name) && registry.isAllowed(name)
+      if (nodeTool && context.scope !== 'direct') context.ownerOnly = true
+      const entry = { id, name, arguments: nodeTool ? undefined : args ?? raw, origin: 'model' }
+      let value
+      try {
+        if (args === null) throw new Error('参数不是合法的 JSON。')
+        value = await registry.invoke(name, args)
+        Object.assign(entry, { status: 'ok', preview: preview(name, value) })
+      } catch (error) {
+        value = { error: error.message }
+        Object.assign(entry, { status: 'error', error: error.message, preview: value })
+      }
+      context.toolSignal.throwIfAborted()
+      entry.ms = Date.now() - started
+      context.steps.push(entry)
+      record(context, entry)
+      publishRun(context)
+      return { value, isError: entry.status === 'error', terminal: Boolean(context.posted) }
+    }
     try {
-      for (let step = 0; step < MAX_STEPS && !context.posted; step += 1) {
-        const reply = await models.chat(context.provider.id, {
-          messages,
+      if (context.engine === 'omp') {
+        context.finalText = await models.runAgent(context.provider.id, {
+          system: messages[0].content,
+          input: messages[1].content,
           tools: registry.schemas,
-          signal,
-          maxTokens: 800,
-          demo: planner,
+          signal: context.toolSignal,
+          invoke,
         })
-        signal.throwIfAborted()
-        if (!reply.toolCalls.length) {
-          context.finalText = reply.content
-          break
-        }
-        messages.push({
-          role: 'assistant',
-          content: reply.content || null,
-          tool_calls: reply.toolCalls.map((call) => ({ id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments } })),
-        })
-        for (const call of reply.toolCalls) {
-          const started = Date.now()
-          const args = parseArguments(call.arguments)
-          const nodeTool = NODE_TOOLS.has(call.name) && registry.isAllowed(call.name)
-          if (nodeTool && context.scope !== 'direct') context.ownerOnly = true
-          const entry = { id: call.id, name: call.name, arguments: nodeTool ? undefined : args ?? call.arguments, origin: 'model' }
-          let result
-          try {
-            if (args === null) throw new Error('参数不是合法的 JSON。')
-            result = await registry.invoke(call.name, args)
-            Object.assign(entry, { status: 'ok', preview: preview(call.name, result) })
-          } catch (error) {
-            result = { error: error.message }
-            Object.assign(entry, { status: 'error', error: error.message, preview: result })
+      } else {
+        const planner = makeDemoPlanner(context.persona, { followup: Boolean(context.trigger.replyToId) })
+        for (let step = 0; step < MAX_STEPS && !context.posted; step += 1) {
+          const reply = await models.chat(context.provider.id, {
+            messages,
+            tools: registry.schemas,
+            signal,
+            maxTokens: 800,
+            demo: planner,
+          })
+          signal.throwIfAborted()
+          if (!reply.toolCalls.length) {
+            context.finalText = reply.content
+            break
           }
-          entry.ms = Date.now() - started
-          context.steps.push(entry)
-          record(context, entry)
-          messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) })
-          publishRun(context)
+          messages.push({
+            role: 'assistant',
+            content: reply.content || null,
+            tool_calls: reply.toolCalls.map((call) => ({ id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments } })),
+          })
+          for (const call of reply.toolCalls) {
+            const result = await invoke({ id: call.id, name: call.name, args: parseArguments(call.arguments), raw: call.arguments })
+            messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result.value) })
+            if (result.terminal) break
+          }
         }
       }
       if (!context.posted) {
@@ -449,8 +470,9 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
         return
       }
       context.status = 'error'
-      log(`[${context.persona.name} ${context.runId.slice(0, 8)}] 失败：${error.message}`)
-      publishRun(context, { error: error.message })
+      const message = deadline?.aborted ? 'Oh My Pi 请求超时，请重试。' : error.message
+      log(`[${context.persona.name} ${context.runId.slice(0, 8)}] 失败：${message}`)
+      publishRun(context, { error: message })
     }
   }
 
@@ -475,7 +497,8 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
   function start(session, persona, trigger, { scope, providerId, participants = null, broadcast = null }) {
     const conversationId = trigger.conversationId
     const provider = models.catalog.find((item) => item.id === (providerId ?? models.defaultAssistant) && item.available)
-    if (!provider || typeof models.chat !== 'function') {
+    const useOmp = provider && provider.id !== 'demo' && typeof models.runAgent === 'function'
+    if (!provider || (!useOmp && typeof models.chat !== 'function')) {
       emitRunError(session, persona, conversationId, `${persona.name}使用的模型尚未配置。`)
       return null
     }
@@ -495,6 +518,7 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
       broadcast,
       trigger,
       provider,
+      engine: useOmp ? 'omp' : provider.id === 'demo' ? 'demo' : 'model',
       controller: new AbortController(),
       steps: [],
       status: 'running',

@@ -623,6 +623,7 @@ function onComposerKeydown(event) {
             <details v-if="runFor(message)" class="tool-log">
               <summary>
                 工具调用记录 · {{ runFor(message).steps.length }} 次
+                <template v-if="runFor(message).engine === 'omp'"> · Oh My Pi</template>
                 · {{ runFor(message).provider }} / {{ runFor(message).model }}
                 · 由 {{ runFor(message).requestedBy }} 触发
               </summary>
