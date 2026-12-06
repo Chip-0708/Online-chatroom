@@ -11,6 +11,7 @@ const PRIVATE_LOG_LIMIT = 60
 const MAX_STEPS = 6
 const OMP_TIMEOUT_MS = 120_000
 const TRIGGER_COOLDOWN = 1500
+const MAX_QUEUED_PER_AGENT = 4
 
 const TASK_PATTERN = /(要|需要|记得|负责|截止|之前|明天|后天|下周|周[一二三四五六日天]|提交|完成|准备|交|todo|待办)/i
 const NODE_PATTERN = /(节点|电脑|机器|服务器|状态|负载|内存|显卡|GPU|CPU|文件|目录)/i
@@ -184,7 +185,7 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
   const directLogs = new Map()
   const privateLogs = new Map()
   const todos = new Map()
-  const running = new Map()
+  const lanes = new Map()
   const lastCall = new WeakMap()
 
   function broadcastAll(event) {
@@ -460,10 +461,8 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
         record(context, entry)
       }
       context.status = 'done'
-      context.release()
       publishRun(context, { messageId: context.posted.messageId })
     } catch (error) {
-      context.release()
       if (signal.aborted) {
         context.status = 'cancelled'
         publishRun(context, { status: 'cancelled' })
@@ -494,6 +493,20 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
     })
   }
 
+  function advance(key, lane) {
+    const context = lane.pending.shift()
+    if (!context) {
+      lanes.delete(key)
+      return
+    }
+    lane.active = context
+    context.status = 'running'
+    publishRun(context)
+    void run(context).finally(() => {
+      if (lanes.get(key) === lane) advance(key, lane)
+    })
+  }
+
   function start(session, persona, trigger, { scope, providerId, participants = null, broadcast = null }) {
     const conversationId = trigger.conversationId
     const provider = models.catalog.find((item) => item.id === (providerId ?? models.defaultAssistant) && item.available)
@@ -504,7 +517,9 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
     }
     const key = `${conversationId}:${persona.id}`
     const coolingDown = scope !== 'direct' && Date.now() - (lastCall.get(session)?.get(persona.id) ?? 0) < TRIGGER_COOLDOWN
-    if (running.has(key) || coolingDown) {
+    const existing = lanes.get(key)
+    const queueFull = existing && (existing.pending.length >= MAX_QUEUED_PER_AGENT || existing.pending.some((item) => item.session === session))
+    if (coolingDown || (existing && (scope !== 'public' || queueFull))) {
       emitRunError(session, persona, conversationId, persona.busyText || `${persona.name}正在处理上一条请求，请稍后再试。`)
       return null
     }
@@ -521,18 +536,21 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
       engine: useOmp ? 'omp' : provider.id === 'demo' ? 'demo' : 'model',
       controller: new AbortController(),
       steps: [],
-      status: 'running',
+      sequence: counters.sequence,
+      status: 'queued',
       posted: null,
-      release: () => {
-        if (running.get(key) === context) running.delete(key)
-      },
     }
     let sessionCalls = lastCall.get(session)
     if (!sessionCalls) lastCall.set(session, sessionCalls = new Map())
     sessionCalls.set(persona.id, Date.now())
-    running.set(key, context)
-    publishRun(context)
-    void run(context).finally(context.release)
+    if (existing) {
+      existing.pending.push(context)
+      publishRun(context)
+    } else {
+      const lane = { active: null, pending: [context] }
+      lanes.set(key, lane)
+      advance(key, lane)
+    }
     return context.runId
   }
 
@@ -542,13 +560,19 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, onMe
     },
 
     disconnect(session) {
-      for (const [key, context] of running) {
-        // 公共会话的回复对其他成员仍然有意义；私聊发起人或参与者离线后取消。
-        if (context.scope === 'public') continue
-        const involved = context.session === session || (context.participants?.includes(session) ?? false)
-        if (!involved) continue
-        context.controller.abort()
-        running.delete(key)
+      for (const [key, lane] of lanes) {
+        const { active } = lane
+        if (active.scope === 'public') {
+          const index = lane.pending.findIndex((item) => item.session === session)
+          if (index !== -1) {
+            const [pending] = lane.pending.splice(index, 1)
+            pending.status = 'cancelled'
+            publishRun(pending)
+          }
+        } else if (active.session === session || active.participants?.includes(session)) {
+          active.controller.abort()
+          lanes.delete(key)
+        }
       }
     },
 

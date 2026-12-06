@@ -9,7 +9,7 @@ export const TOOL_SCHEMAS = {
     type: 'function',
     function: {
       name: 'read_chat_history',
-      description: '读取授权范围内的聊天记录。只返回已授权成员、请求者本人以及 AI 人设的发言（未授权成员的发言会被隐藏并计数），且只包含请求者登录之后的消息；与 AI 私聊返回当前私聊记录。当前请求引用的消息若可读取，会另外返回在 repliedTo 字段。',
+      description: '读取授权范围内的聊天记录。只返回已授权成员、请求者本人以及 AI 人设的发言（未授权成员的发言会被隐藏并计数），且只包含请求者登录之后、提交请求之前的消息；与 AI 私聊返回当前私聊记录。当前请求引用的消息若可读取，会另外返回在 repliedTo 字段。',
       parameters: {
         type: 'object',
         properties: {
@@ -132,7 +132,7 @@ export function createToolRegistry(context, state) {
       let hidden = 0
       let repliedTo
       for (const item of log) {
-        if (item.sequence <= since || item.messageId === trigger.messageId) continue
+        if (item.sequence <= since || item.sequence >= context.sequence) continue
         if (!isAuthorized(item.senderId)) {
           hidden += 1
           continue

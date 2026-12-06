@@ -76,6 +76,7 @@ const activeRun = computed(() => {
   for (const run of agentRuns.values()) if (run.conversationId === selected.value && run.status === 'running') latest = run
   return latest
 })
+const queuedCount = computed(() => [...agentRuns.values()].filter((run) => run.conversationId === selected.value && run.status === 'queued').length)
 const characterMention = MUTSUMI.mention
 const currentMessages = computed(() => messages.get(selected.value) ?? [])
 const messagesById = computed(() => new Map(currentMessages.value.map((message) => [message.messageId, message])))
@@ -645,9 +646,12 @@ function onComposerKeydown(event) {
       </div>
 
       <form class="composer" @submit.prevent="sendMessage">
-        <p v-if="activeRun" role="status" class="agent-typing">
-          {{ activeRun.characterName || 'AI' }}正在回复（{{ activeRun.requestedBy }} 触发）
-          <template v-if="activeRun.steps.length"> · 已调用 {{ activeRun.steps.map((step) => step.name).join(' → ') }}</template>
+        <p v-if="activeRun || queuedCount" role="status" class="agent-typing">
+          <template v-if="activeRun">
+            {{ activeRun.characterName || 'AI' }}正在回复（{{ activeRun.requestedBy }} 触发）
+            <template v-if="activeRun.steps.length"> · 已调用 {{ activeRun.steps.map((step) => step.name).join(' → ') }}</template>
+          </template>
+          <template v-if="queuedCount">{{ activeRun ? ' · ' : '' }}{{ queuedCount }} 条排队</template>
         </p>
         <p v-if="agentErrors.has(selected)" role="alert" class="error-text">{{ agentErrors.get(selected) }}</p>
         <p v-if="sendErrors.has(selected)" role="alert" class="error-text">{{ sendErrors.get(selected) }}</p>

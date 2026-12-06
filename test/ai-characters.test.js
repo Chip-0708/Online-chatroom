@@ -435,3 +435,48 @@ test('Oh My Pi 复用群聊授权、真实待办和正式消息写入口', async
   assert.deepEqual(run.steps.map((step) => step.name), ['read_chat_history', 'create_todo', 'post_message'])
   assert.equal(bob.session.events.find((event) => event.message?.messageId === run.messageId).message.text, '已创建待办')
 })
+
+test('多名群成员请求同一个 Agent 时按提交顺序执行，离线成员的待处理请求取消', async (t) => {
+  const first = Promise.withResolvers()
+  const calls = []
+  const models = {
+    defaultAssistant: 'queued-model',
+    catalog: [{ id: 'queued-model', name: '测试模型', model: 'fixture', available: true }],
+    async runAgent(id, { input, invoke }) {
+      calls.push(input)
+      if (input.startsWith('Alice')) {
+        await first.promise
+        const result = await invoke({ id: 'history', name: 'read_chat_history', args: {} })
+        assert.ok(result.value.messages.every((message) => !message.text.includes('稍后发送')))
+        throw new Error('首次请求失败')
+      }
+      return '第二个请求完成。'
+    },
+  }
+  const { chat, join, send } = await setup(t, models)
+  const alice = await join('Alice')
+  const bob = await join('Bob')
+  const carol = await join('Carol')
+  await chat.handle(bob.session, { type: 'ai:consent', payload: { granted: true } })
+  const post = (person, text) => send(person, null, text, 'queued-model')
+  await post(alice, '@群聊助手 第一问')
+  await post(bob, '@群聊助手 第二问，稍后发送')
+  await post(carol, '@群聊助手 第三问')
+  try {
+    const observed = alice.session.events.filter((event) => event.type === 'ai:agent').map(({ requestedBy, status }) => [requestedBy, status])
+    assert.deepEqual(observed, [['Alice', 'running'], ['Bob', 'queued'], ['Carol', 'queued']])
+    assert.equal(calls.length, 1)
+    carol.session.open = false
+    chat.disconnect(carol.session)
+    assert.equal(alice.session.events.at(-2).status, 'cancelled')
+  } finally {
+    first.resolve()
+  }
+  const terminal = await alice.session.waitFor((event) => event.type === 'ai:agent' && event.requestedBy === 'Bob' && event.status === 'done')
+  assert.equal(calls.length, 2)
+  assert.ok(calls[1].startsWith('Bob'))
+  const ordered = alice.session.events.filter((event) => event.type === 'ai:agent')
+  const startIndex = ordered.findIndex((event) => event.runId === terminal.runId && event.status === 'running')
+  const firstError = ordered.findIndex((event) => event.requestedBy === 'Alice' && event.status === 'error')
+  assert.ok(firstError >= 0 && startIndex > firstError)
+})
