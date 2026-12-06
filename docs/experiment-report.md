@@ -79,13 +79,13 @@
 ### 1. 自动化测试套件（全量通过）
 执行命令：`source ~/.cargo/env && npm run build && npm test && npm run test:rust`
 
-- **Node.js 集成与单元测试**：**60 / 60 通过（0 失败）**，覆盖：
+- **Node.js 集成与单元测试**覆盖：
   - 基础聊天、私聊隔离、异常断线与静默断网 20s Keepalive/R2 检测（`test/chat.test.js`、`test/silent-loss.test.js`）
   - 覆盖网络中继防伪造/TTL/校验和/ICMP 与 SSE 限流清理（`test/overlay.test.js`、`test/overlay-stream.test.js`）
   - 统一 AI 人设、未授权成员发言隔离与工具白名单（`test/ai-characters.test.js`、`test/ai-models.test.js`）
   - 分布式 Agent OS 能力自发现、心跳健康路由、生态工具与 Slurm 二次确认防注入（`test/agent-os.test.js`、`test/agent-nodes.test.js`）
   - `bt` 服务器运维白名单、硬编码禁止 `lain.service`/`sshd` 与确认 Token 绑定（`test/ops-tools.test.js`）
-  - Multi-Agent Deep Research 四阶段流转、Bounded Replanning、离线降级与取消中止（`test/research.test.js`）
+  - Multi-Agent Deep Research 四阶段流转、Bounded Replanning、离线降级、取消中止及群聊研究命令的发布、参数校验和所有者隔离（`test/research.test.js`）
   - 32 KiB 语音分块重组、超限/乱序/未登录拒绝与 Rustack 端到端传输（`test/voice-feature.test.js`）
 - **Rust 协议栈测试**：**16 / 16 通过（`overlay` 5 + `tcp_core` 11）**。
 

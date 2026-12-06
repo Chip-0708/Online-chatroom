@@ -396,3 +396,98 @@ test('未登录拒绝、参数校验与并发上限隔离', async (t) => {
     waitForRunTerminal(bob, bobRun.runId),
   ])
 })
+
+test('群聊研究命令向成员发布启动确认与公开摘要，详细状态仅发送给所有者', async (t) => {
+  const accounts = openAccounts(':memory:')
+  t.after(() => accounts.close())
+  const models = {
+    catalog: [{ id: 'demo', demo: true, available: true }],
+    defaultAssistant: 'demo',
+    async complete(_id, { fallback }) {
+      const plan = fallback.startsWith('{') ? JSON.parse(fallback) : null
+      if (plan?.queries) return JSON.stringify({ ...plan, summary: '所有者节点调研计划 private-node-plan' })
+      return fallback
+    },
+  }
+  const chat = createChat(accounts, models, {
+    features: [createResearchFeature({ fetcher: createMockFetcher(), env: {} })],
+  })
+  const alice = await loginUser(chat, 'Alice')
+  const bob = await loginUser(chat, 'Bob')
+
+  await chat.handle(alice, { type: 'send', payload: { to: bob.user.id, text: '/研究 私聊文本' } })
+  assert.deepEqual((await chat.handle(alice, { type: 'research:list' })).runs, [])
+
+  await chat.handle(alice, { type: 'send', payload: { to: null, text: '/研究 Rustack TCP' } })
+  const { runs } = await chat.handle(alice, { type: 'research:list' })
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0].topic, 'Rustack TCP')
+  const { last, updates } = await waitForRunTerminal(alice, runs[0].runId)
+  assert.equal(last.status, 'done')
+  assert.match(last.plan.summary, /private-node-plan/)
+  assert.ok(updates.some((run) => run.status === 'researching'))
+
+  for (const session of [alice, bob]) {
+    const researchMessages = session.events
+      .map((event) => event.message)
+      .filter((message) => message?.sender.id === 'ai:research')
+    assert.equal(researchMessages.length, 2)
+    assert.ok(researchMessages.every(({ conversationId }) => conversationId === 'room:general'))
+    assert.match(researchMessages[0].text, /已启动.*Rustack TCP/)
+    assert.match(researchMessages[1].text, /【深度研究报告】Rustack TCP/)
+    assert.doesNotMatch(researchMessages[1].text, /private-node-plan/)
+  }
+  assert.ok(!bob.events.some((event) => event.type === 'research:update'))
+  assert.deepEqual((await chat.handle(bob, { type: 'research:list' })).runs, [])
+})
+
+test('群聊研究命令与管理面板共享参数校验和每人并行上限', async (t) => {
+  const accounts = openAccounts(':memory:')
+  t.after(() => accounts.close())
+  const fetcher = async (_url, { signal }) => new Promise((_resolve, reject) => {
+    signal.throwIfAborted()
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  })
+  const chat = createChat(accounts, createModels({ env: {} }), {
+    features: [createResearchFeature({ fetcher, env: {} })],
+  })
+  const alice = await loginUser(chat, 'Alice')
+  const bob = await loginUser(chat, 'Bob')
+  t.after(() => {
+    chat.disconnect(alice)
+    chat.disconnect(bob)
+  })
+  const send = (session, text) => chat.handle(session, { type: 'send', payload: { to: null, text } })
+
+  await send(alice, '/研究')
+  await send(alice, `/研究 ${'a'.repeat(321)}`)
+  assert.deepEqual((await chat.handle(alice, { type: 'research:list' })).runs, [])
+
+  const panelRun = await chat.handle(alice, { type: 'research:start', payload: { topic: 'Panel task' } })
+  await send(alice, '/research Chat task')
+  await send(alice, '/研究 Extra task')
+  await assert.rejects(
+    chat.handle(alice, { type: 'research:start', payload: { topic: 'Extra panel task' } }),
+    { code: 'RESEARCH_TOO_MANY_RUNS' },
+  )
+  const { runs } = await chat.handle(alice, { type: 'research:list' })
+  assert.deepEqual(runs.map((run) => run.topic), ['Chat task', 'Panel task'])
+  await send(bob, '/研究 Bob task')
+  const bobRuns = (await chat.handle(bob, { type: 'research:list' })).runs
+  assert.deepEqual(bobRuns.map((run) => run.topic), ['Bob task'])
+
+  const messages = (session) => session.events
+    .map((event) => event.message)
+    .filter((message) => message?.sender.id === 'ai:research')
+    .map((message) => message.text)
+  assert.equal(messages(alice).filter((text) => /研究课题须为 1–320 个字符/.test(text)).length, 2)
+  assert.ok(messages(alice).some((text) => /最多同时运行 2 个/.test(text)))
+  assert.ok(!messages(bob).some((text) => /研究课题须为|最多同时运行/.test(text)))
+
+  for (const [session, runId] of [[alice, panelRun.runId], [alice, runs[0].runId], [bob, bobRuns[0].runId]]) {
+    await chat.handle(session, { type: 'research:cancel', payload: { runId } })
+    const { last } = await waitForRunTerminal(session, runId)
+    assert.equal(last.status, 'cancelled')
+  }
+  assert.ok(!messages(bob).some((text) => text.startsWith('【深度研究报告】')))
+})

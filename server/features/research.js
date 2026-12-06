@@ -385,7 +385,7 @@ function buildFallbackReport({ topic, plan, evidence, verification, nodeContext,
   return lines.join('\n')
 }
 
-function buildPublishSummary(run) {
+function buildPublishSummary(run, { includePlan = false } = {}) {
   const papers = run.evidence.filter((e) => e.source === 'arxiv').slice(0, 2)
   const repos = run.evidence.filter((e) => e.source === 'github').slice(0, 2)
   const models = run.evidence.filter((e) => e.source === 'huggingface').slice(0, 1)
@@ -393,7 +393,7 @@ function buildPublishSummary(run) {
     `【深度研究报告】${run.topic}`,
     `核验评分：${run.verification?.score ?? '-'} / 100 · 证据：${run.evidence.length} 条${run.replanned ? '（含补充检索）' : ''}`,
   ]
-  if (run.plan?.summary) parts.push(`概览：${run.plan.summary}`)
+  if (includePlan && run.plan?.summary) parts.push(`概览：${run.plan.summary}`)
   if (papers.length > 0) {
     parts.push('关键论文：')
     for (const p of papers) parts.push(`- ${p.title} (${p.year}) ${p.url}`)
@@ -856,73 +856,90 @@ export function createResearchFeature({
       }
     }
 
+    function researchMessage(text) {
+      return {
+        type: 'message',
+        message: {
+          messageId: randomUUID(),
+          conversationId: PUBLIC_CONVERSATION,
+          sender: { id: 'ai:research', name: '深度研究', icon: '◈', bot: true },
+          recipient: null,
+          text,
+          sentAt: new Date().toISOString(),
+        },
+      }
+    }
+
+    function startResearch(session, payload, { publishToGroup = false } = {}) {
+      const topic = typeof payload?.topic === 'string' ? payload.topic.trim() : ''
+      if (!topic || topic.length > MAX_TOPIC_LEN) {
+        throw new ChatError('RESEARCH_INVALID_TOPIC', `研究课题须为 1–${MAX_TOPIC_LEN} 个字符。`)
+      }
+      const userId = session.user.id
+      if (activeCountForUser(userId) >= MAX_CONCURRENT_RUNS) {
+        throw new ChatError('RESEARCH_TOO_MANY_RUNS', `最多同时运行 ${MAX_CONCURRENT_RUNS} 个深度研究任务，请先等待或取消。`)
+      }
+
+      const providerId = resolveProviderId(payload?.providerId)
+      const maxSources = Math.max(1, Math.min(6, Number(payload?.maxSources) || 4))
+      const allowReplan = payload?.allowReplan !== false
+
+      const nodeContext = agentNodes?.list ? agentNodes.list(userId) : []
+      const runId = randomUUID()
+      const now = new Date().toISOString()
+      const run = {
+        runId,
+        ownerId: userId,
+        ownerName: session.user.name,
+        topic,
+        providerId,
+        status: 'planning',
+        createdAt: now,
+        updatedAt: now,
+        finishedAt: null,
+        replanned: false,
+        nodeContext,
+        stages: createInitialStages(),
+        plan: null,
+        sourceStats: {
+          arxiv: { ok: false, count: 0, error: null },
+          github: { ok: false, count: 0, error: null },
+          huggingface: { ok: false, count: 0, error: null },
+        },
+        evidence: [],
+        verification: null,
+        report: '',
+        error: null,
+      }
+
+      const store = getUserStore(userId)
+      store.set(runId, run)
+      if (store.size > MAX_HISTORY_PER_USER) {
+        for (const oldId of store.keys()) {
+          if (oldId !== runId && !controllers.has(oldId)) {
+            store.delete(oldId)
+            if (store.size <= MAX_HISTORY_PER_USER) break
+          }
+        }
+      }
+
+      const controller = new AbortController()
+      controllers.set(runId, controller)
+
+      queueMicrotask(async () => {
+        await executePipeline(run, { maxSources, allowReplan, signal: controller.signal })
+        if (publishToGroup && run.status === 'done') {
+          broadcast(researchMessage(buildPublishSummary(run)))
+        }
+      })
+
+      return cloneRun(run)
+    }
+
     return {
       name: 'research',
       requests: {
-        'research:start'(session, payload) {
-          const topic = typeof payload?.topic === 'string' ? payload.topic.trim() : ''
-          if (!topic || topic.length > MAX_TOPIC_LEN) {
-            throw new ChatError('RESEARCH_INVALID_TOPIC', `研究课题须为 1–${MAX_TOPIC_LEN} 个字符。`)
-          }
-          const userId = session.user.id
-          if (activeCountForUser(userId) >= MAX_CONCURRENT_RUNS) {
-            throw new ChatError('RESEARCH_TOO_MANY_RUNS', `最多同时运行 ${MAX_CONCURRENT_RUNS} 个深度研究任务，请先等待或取消。`)
-          }
-
-          const providerId = resolveProviderId(payload?.providerId)
-          const maxSources = Math.max(1, Math.min(6, Number(payload?.maxSources) || 4))
-          const allowReplan = payload?.allowReplan !== false
-
-          const nodeContext = agentNodes?.list ? agentNodes.list(userId) : []
-          const runId = randomUUID()
-          const now = new Date().toISOString()
-          const run = {
-            runId,
-            ownerId: userId,
-            ownerName: session.user.name,
-            topic,
-            providerId,
-            status: 'planning',
-            createdAt: now,
-            updatedAt: now,
-            finishedAt: null,
-            replanned: false,
-            nodeContext,
-            stages: createInitialStages(),
-            plan: null,
-            sourceStats: {
-              arxiv: { ok: false, count: 0, error: null },
-              github: { ok: false, count: 0, error: null },
-              huggingface: { ok: false, count: 0, error: null },
-            },
-            evidence: [],
-            verification: null,
-            report: '',
-            error: null,
-          }
-
-          const store = getUserStore(userId)
-          store.set(runId, run)
-          // 超出历史上限时淘汰最早的已结束任务
-          if (store.size > MAX_HISTORY_PER_USER) {
-            for (const [oldId, oldRun] of store.entries()) {
-              if (oldId !== runId && !controllers.has(oldId)) {
-                store.delete(oldId)
-                if (store.size <= MAX_HISTORY_PER_USER) break
-              }
-            }
-          }
-
-          const controller = new AbortController()
-          controllers.set(runId, controller)
-
-          // 异步启动多阶段编排，立即返回初始 run 快照
-          queueMicrotask(() => {
-            void executePipeline(run, { maxSources, allowReplan, signal: controller.signal })
-          })
-
-          return cloneRun(run)
-        },
+        'research:start': startResearch,
 
         'research:cancel'(session, payload) {
           const runId = typeof payload?.runId === 'string' ? payload.runId.trim() : ''
@@ -983,7 +1000,7 @@ export function createResearchFeature({
 
           const text = typeof payload?.summary === 'string' && payload.summary.trim()
             ? payload.summary.trim().slice(0, 1950)
-            : buildPublishSummary(run)
+            : buildPublishSummary(run, { includePlan: true })
 
           const message = {
             messageId: randomUUID(),
@@ -1006,75 +1023,15 @@ export function createResearchFeature({
       },
 
       onPublicMessage(session, message) {
-        if (!session?.user || message?.sender?.bot) return
-        const text = String(message?.text ?? "").trim()
-        const match = text.match(/^\/(?:研究|research)\s+(.+)$/i)
+        const match = message.text.match(/^\/(?:研究|research)(?:\s+([\s\S]+))?$/i)
         if (!match) return
-        const topic = match[1].trim().slice(0, 320)
-        if (!topic) return
-        if (activeCountForUser(session.user.id) >= MAX_ACTIVE_PER_USER) {
-          sendTo(session.user.id, {
-            type: "message",
-            message: {
-              messageId: randomUUID(),
-              conversationId: PUBLIC_CONVERSATION,
-              sender: { id: "ai:research", name: "深度研究", icon: "◈", bot: true },
-              recipient: null,
-              text: "当前已有研究任务正在进行，请稍后再试。",
-              sentAt: new Date().toISOString(),
-            },
-          })
-          return
+        try {
+          const run = startResearch(session, { topic: match[1] }, { publishToGroup: true })
+          broadcast(researchMessage(`已启动深度研究「${run.topic}」。完成后将在群聊发布摘要。`))
+        } catch (error) {
+          if (!(error instanceof ChatError)) throw error
+          sendTo(session.user.id, researchMessage(error.message))
         }
-        const providerId = resolveProviderId()
-        const runId = randomUUID()
-        const nowIso = new Date().toISOString()
-        const nodeContext = (agentNodes?.list(session.user.id) ?? []).map(({ id, name, ip, since, tools }) => ({
-          id, name, ip, since,
-          tools: (tools ?? []).map(({ name: toolName, description }) => ({ name: toolName, description })),
-        }))
-        const run = {
-          runId, ownerId: session.user.id, ownerName: session.user.name, topic, providerId,
-          status: "planning", createdAt: nowIso, updatedAt: nowIso, finishedAt: null, replanned: false,
-          nodeContext, stages: createInitialStages(), plan: null,
-          sourceStats: {
-            arxiv: { ok: false, count: 0, error: null },
-            github: { ok: false, count: 0, error: null },
-            huggingface: { ok: false, count: 0, error: null },
-          },
-          evidence: [], verification: null, report: "", error: null,
-        }
-        const store = getUserStore(session.user.id)
-        store.set(runId, run)
-        const controller = new AbortController()
-        controllers.set(runId, controller)
-        broadcast({
-          type: "message",
-          message: {
-            messageId: randomUUID(),
-            conversationId: PUBLIC_CONVERSATION,
-            sender: { id: "ai:research", name: "深度研究", icon: "◈", bot: true },
-            recipient: null,
-            text: `已启动多智能体深度研究：「${topic}」（Planner → alphaXiv/GitHub/HF 并行检索 → Critic 核验 → 报告合成），完成后自动发回群聊。`,
-            sentAt: new Date().toISOString(),
-          },
-        })
-        queueMicrotask(async () => {
-          await executePipeline(run, { maxSources: 4, allowReplan: true, signal: controller.signal })
-          if (run.status === "done") {
-            broadcast({
-              type: "message",
-              message: {
-                messageId: randomUUID(),
-                conversationId: PUBLIC_CONVERSATION,
-                sender: { id: "ai:research", name: "深度研究", icon: "◈", bot: true },
-                recipient: null,
-                text: buildPublishSummary(run),
-                sentAt: new Date().toISOString(),
-              },
-            })
-          }
-        })
       },
 
       onDisconnect(session) {
