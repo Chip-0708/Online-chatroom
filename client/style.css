@@ -119,6 +119,10 @@ button:enabled:is(:active, [aria-pressed='true']) {
 .nav-row { width: 100%; display: flex; gap: .6rem; align-items: center; padding: .48rem .5rem; border-color: transparent; text-align: start; }
 .nav-row.selected { background: var(--active-bg); border-inline-start-color: var(--accent); color: var(--accent); }
 .nav-name, .profile-name { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.conversation-label { display: grid; flex: 1; min-width: 0; gap: .12rem; }
+.conversation-preview { color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.unread-count { background: var(--accent); color: var(--bg); min-width: 1.5em; padding: .1rem .3rem; text-align: center; font: .75rem/1.4 var(--font-mono); }
+.older-messages { display: block; margin: 0 auto .5rem; }
 .nav-icon, .nav-initial { flex: none; width: 1.15rem; text-align: center; }
 .sidebar-empty { padding: .2rem .5rem; color: var(--muted); font-size: .8rem; }
 .profile { display: flex; align-items: center; gap: .45rem; padding: .85rem .75rem; border-top: 1px solid var(--line); }

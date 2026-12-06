@@ -41,7 +41,7 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
     everyone: () => online.values(),
     logFile: agentLog,
     agentNodes,
-    onMessage: (message) => accounts.saveMessage?.(message),
+    onMessage: persistMessage,
   })
 
   // 功能模块（server/features/）：按请求类型分发，并接收登录、断开和公共消息事件。
@@ -76,6 +76,11 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
         console.error(`[${module.name ?? 'feature'}] ${hook}:`, error)
       }
     }
+  }
+
+  function persistMessage(message) {
+    const seq = accounts.saveMessage?.(message)
+    if (seq) message.seq = seq
   }
 
   function publishPresence() {
@@ -120,7 +125,7 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
         ...(repliedTo && { replyToId }),
       }
       if (chatCommands.some((module) => module.onChatCommand(session, message))) return
-      accounts.saveMessage?.(message)
+      persistMessage(message)
       session.send({ type: 'message', message })
       characters.direct(session, message, providerId)
       return
@@ -158,7 +163,7 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
       const recipients = recipient ? participants : online.values()
       for (const target of recipients) if (target.isOpen()) target.send(update)
     }
-    accounts.saveMessage?.(event.message)
+    persistMessage(event.message)
     broadcast(event)
     if (!recipient) {
       characters.observePublic(session, event.message, providerId, repliedTo)
@@ -224,6 +229,25 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
           if (!agentNodes.isNode(session)) throw new ChatError('NOT_A_NODE', '当前连接不是 Agent 节点。')
           agentNodes.result(session, payload)
           return null
+        case 'conversations:list':
+        case 'conversations:history':
+        case 'conversations:read': {
+          if (!session.user) throw new ChatError('LOGIN_REQUIRED', '请先登录。')
+          const userId = session.user.id
+          if (type === 'conversations:list') return { conversations: accounts.listConversations(userId) }
+          const { conversationId, messageId } = payload ?? {}
+          if (typeof conversationId !== 'string' || conversationId.length > 100) throw new ChatError('INVALID_CONVERSATION', '会话参数无效。')
+          let result
+          if (type === 'conversations:history') {
+            const before = Number.isSafeInteger(payload.before) && payload.before > 0 ? payload.before : Number.MAX_SAFE_INTEGER
+            const limit = Number.isSafeInteger(payload.limit) ? Math.min(8, Math.max(1, payload.limit)) : 8
+            result = accounts.conversationHistory(userId, conversationId, before, limit)
+          } else if (typeof messageId === 'string' && messageId.length <= 64) {
+            result = accounts.markConversationRead(userId, conversationId, messageId)
+          }
+          if (!result) throw new ChatError('CONVERSATION_NOT_FOUND', '找不到可访问的会话或消息。')
+          return result
+        }
         case 'send':
         case 'ai:catalog':
         case 'ai:start':

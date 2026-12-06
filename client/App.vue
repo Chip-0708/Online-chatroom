@@ -26,6 +26,10 @@ function toggleTheme() {
 const user = ref(null)
 const users = ref([])
 const privateChats = reactive(new Map())
+const historyCursors = reactive(new Map())
+const loadingHistory = reactive(new Set())
+const historyErrors = reactive(new Map())
+const readReceipts = new Map()
 const messages = reactive(new Map())
 const drafts = reactive(new Map())
 const replyTargets = reactive(new Map())
@@ -68,7 +72,7 @@ const isBotChat = computed(() => Boolean(activeChat.value.peer?.bot))
 const peerOnline = computed(() => (
   activeChat.value.peer && (isBotChat.value || users.value.some((person) => person.id === activeChat.value.peer.id))
 ))
-const humanChats = computed(() => [...privateChats.values()].filter((chat) => !chat.peer.bot))
+const humanChats = computed(() => [...privateChats.values()].filter((chat) => !chat.peer.bot).sort((a, b) => b.seq - a.seq))
 const consentGranted = computed(() => consentIds.value.includes(user.value?.id))
 const consentNames = computed(() => users.value.filter((person) => consentIds.value.includes(person.id)).map((person) => person.name))
 const activeRun = computed(() => {
@@ -124,6 +128,10 @@ function resetSession() {
   user.value = null
   users.value = []
   privateChats.clear()
+  historyCursors.clear()
+  loadingHistory.clear()
+  historyErrors.clear()
+  readReceipts.clear()
   messages.clear()
   drafts.clear()
   replyTargets.clear()
@@ -143,7 +151,7 @@ function resetSession() {
 }
 
 function rememberPrivateChat(peer, id = privateConversationId(user.value.id, peer.id)) {
-  if (!privateChats.has(id)) privateChats.set(id, { id, name: peer.name, peer })
+  if (!privateChats.has(id)) privateChats.set(id, { id, name: peer.name, peer, seq: 0, unread: 0, preview: '' })
   return id
 }
 
@@ -194,28 +202,110 @@ async function toggleConsent() {
   }
 }
 
+function appendMessage(message, currentUserId, live = false) {
+  const id = message.conversationId
+  if (!messages.has(id)) messages.set(id, [])
+  const conversation = messages.get(id)
+  if (conversation.some((item) => item.messageId === message.messageId)) return
+  if (message.recipient) {
+    const received = message.sender.id !== currentUserId
+    const peer = received ? message.sender : message.recipient
+    rememberPrivateChat(peer, id)
+    const chat = privateChats.get(id)
+    if (message.seq > chat.seq) {
+      chat.seq = message.seq
+      chat.preview = message.text ?? ''
+    }
+    if (live && received && message.seq) {
+      chat.unread += 1
+      if (selected.value === id && document.visibilityState === 'visible') markRead(id, message)
+    }
+  }
+  conversation.push(message)
+}
+
+function markRead(id, message = messages.get(id)?.findLast((item) => item.seq)) {
+  if (!user.value || !message?.seq || !privateChats.has(id) || document.visibilityState !== 'visible') return
+  if ((readReceipts.get(id) ?? 0) >= message.seq) return
+  const account = user.value
+  readReceipts.set(id, message.seq)
+  void window.chat.request('conversations:read', { conversationId: id, messageId: message.messageId }).then((reply) => {
+    if (user.value !== account || readReceipts.get(id) !== message.seq) return
+    if (!reply.ok) {
+      readReceipts.delete(id)
+      return
+    }
+    const chat = privateChats.get(id)
+    if (chat.seq <= message.seq) chat.unread = reply.result.unread
+  }).catch(() => {
+    if (user.value === account && readReceipts.get(id) === message.seq) readReceipts.delete(id)
+  })
+}
+
+async function loadConversations(account) {
+  try {
+    const reply = await window.chat.request('conversations:list')
+    if (user.value !== account || !reply.ok) return
+    for (const item of reply.result.conversations) {
+      rememberPrivateChat(item.peer, item.id)
+      const chat = privateChats.get(item.id)
+      if (chat.seq <= item.seq) Object.assign(chat, item)
+    }
+    if (privateChats.has(selected.value)) void loadHistory(selected.value)
+  } catch {}
+}
+
+async function loadHistory(id, older = false) {
+  const account = user.value
+  if (!account || loadingHistory.has(id)) return
+  const cursor = historyCursors.get(id)
+  if (older ? !cursor : historyCursors.has(id)) return
+  if (id !== PUBLIC_CONVERSATION && !privateChats.get(id)?.seq) return
+  historyErrors.delete(id)
+  loadingHistory.add(id)
+  const list = messageList.value
+  const height = older && list ? list.scrollHeight : 0
+  const top = older && list ? list.scrollTop : 0
+  try {
+    const reply = await window.chat.request('conversations:history', { conversationId: id, ...(older && { before: cursor }) })
+    if (user.value !== account) return
+    if (!reply.ok) {
+      historyErrors.set(id, reply.message)
+      return
+    }
+    const prior = messages.get(id) ?? []
+    const incoming = new Map([...reply.result.messages, ...prior].map((message) => [message.messageId, message]))
+    const persisted = [...incoming.values()].filter((message) => message.seq).sort((first, second) => first.seq - second.seq)
+    const earliest = persisted[0]?.seq
+    const before = reply.result.before && earliest ? Math.min(reply.result.before, earliest) : reply.result.before
+    historyCursors.set(id, before)
+    messages.set(id, [...persisted, ...[...incoming.values()].filter((message) => !message.seq)])
+    if (selected.value === id) {
+      if (older && list) {
+        await nextTick()
+        if (selected.value === id) list.scrollTop = top + list.scrollHeight - height
+      } else {
+        markRead(id)
+      }
+    }
+  } catch {
+    if (user.value === account) historyErrors.set(id, '读取历史消息失败。')
+  } finally {
+    if (user.value === account) loadingHistory.delete(id)
+  }
+}
+
+function markVisibleRead() {
+  markRead(selected.value)
+}
+
 function handleEvent(event) {
   if (event.type === 'presence') {
     users.value = event.users
   } else if (event.type === 'history') {
-    for (const message of event.messages ?? []) {
-      if (message.recipient) {
-        const peer = message.sender.id === event.userId ? message.recipient : message.sender
-        rememberPrivateChat(peer, message.conversationId)
-      }
-      const conversation = messages.get(message.conversationId)
-      if (!conversation) messages.set(message.conversationId, [message])
-      else if (!conversation.some((item) => item.messageId === message.messageId)) conversation.push(message)
-    }
+    for (const message of event.messages ?? []) appendMessage(message, event.userId)
   } else if (event.type === 'message') {
-    const message = event.message
-    if (message.recipient) {
-      const peer = message.sender.id === user.value?.id ? message.recipient : message.sender
-      rememberPrivateChat(peer, message.conversationId)
-    }
-    const conversation = messages.get(message.conversationId)
-    if (conversation) conversation.push(message)
-    else messages.set(message.conversationId, [message])
+    appendMessage(event.message, user.value?.id, true)
   } else if (event.type === 'message:update') {
     const { message } = event
     const existing = messages.get(message.conversationId)?.find((item) => item.messageId === message.messageId)
@@ -238,12 +328,18 @@ function handleEvent(event) {
 
 onMounted(() => {
   unsubscribe = window.chat.onEvent(handleEvent)
+  document.addEventListener('visibilitychange', markVisibleRead)
 })
 onUnmounted(() => {
   unsubscribe?.()
+  document.removeEventListener('visibilitychange', markVisibleRead)
 })
 
-watch(selected, () => { drawerOpen.value = false })
+watch(selected, (id) => {
+  drawerOpen.value = false
+  if (id === PUBLIC_CONVERSATION || privateChats.has(id)) void loadHistory(id)
+  markRead(id)
+})
 
 watch([selected, () => currentMessages.value.length], async ([id], [previousId]) => {
   const list = messageList.value
@@ -281,6 +377,8 @@ async function submitAuth() {
         user.value = response.result
         password.value = ''
         void loadCatalog(user.value)
+        void loadHistory(PUBLIC_CONVERSATION)
+        void loadConversations(user.value)
       }
     }
   } catch {
@@ -534,7 +632,11 @@ function onComposerKeydown(event) {
             @click="selected = chat.id"
           >
             <span class="nav-initial" aria-hidden="true">{{ chat.name[0].toUpperCase() }}</span>
-            <span class="nav-name">{{ chat.name }}</span>
+            <span class="conversation-label">
+              <span class="nav-name">{{ chat.name }}</span>
+              <small v-if="chat.preview" class="conversation-preview">{{ chat.preview }}</small>
+            </span>
+            <span v-if="chat.unread" class="unread-count" :aria-label="`${chat.unread} 条未读消息`">{{ Math.min(chat.unread, 99) }}{{ chat.unread > 99 ? '+' : '' }}</span>
           </button>
         </section>
 
@@ -596,6 +698,9 @@ function onComposerKeydown(event) {
       </header>
 
       <div ref="messageList" class="message-list" role="log" aria-label="聊天消息">
+        <button v-if="historyCursors.get(selected)" type="button" class="link-button older-messages"
+          :disabled="loadingHistory.has(selected)" @click="loadHistory(selected, true)">加载更早的消息</button>
+        <p v-if="historyErrors.has(selected)" role="alert" class="error-text">{{ historyErrors.get(selected) }}</p>
         <div v-if="!currentMessages.length" class="empty-chat">
           <div class="empty-chat-mark" aria-hidden="true">{{ activeChat.peer ? activeChat.name[0].toUpperCase() : '#' }}</div>
           <p>还没有消息</p>

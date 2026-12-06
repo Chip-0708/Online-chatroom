@@ -308,3 +308,40 @@ test('同一节点断开重连 10 次，两个节点同时在线互相收发', {
   assert.equal((await bob.request('send', { to: null, text: fromBob })).ok, true)
   assert.equal((await alice.waitFor(containsMessage(fromBob))).message.sender.name, 'TwinB')
 })
+
+test('私聊会话跨重连保留未读，历史和已读游标只可由会话成员访问', { timeout: 60_000 }, async (t) => {
+  const overlay = await startOverlay(t)
+  const [alice, bob, carol] = await Promise.all([0, 1, 2].map(() => overlay.openClient()))
+  const names = [[alice, 'Alice'], [bob, 'Bob'], [carol, 'Carol']]
+  for (const [client, name] of names) assert.ok((await client.request('register', { name, password })).ok)
+  const aliceUser = await login(alice, 'Alice')
+  const bobUser = await login(bob, 'Bob')
+  await login(carol, 'Carol')
+  await bob.disconnect()
+  await alice.waitFor(hasOnlineCount(2))
+  for (const text of ['较早的离线消息', '较新的离线消息']) {
+    assert.equal((await alice.request('send', { to: bobUser.id, text })).ok, true)
+  }
+  const conversationId = privateConversationId(aliceUser.id, bobUser.id)
+  const reconnected = await overlay.openClient()
+  await login(reconnected, 'Bob')
+  const initial = await reconnected.request('conversations:list')
+  assert.equal(initial.ok, true)
+  assert.deepEqual(initial.result.conversations.map(({ id, peer, unread, preview }) => [id, peer.id, unread, preview]), [[conversationId, aliceUser.id, 2, '较新的离线消息']])
+  const page = await reconnected.request('conversations:history', { conversationId, limit: 1 })
+  assert.equal(page.result.messages[0].text, '较新的离线消息')
+  assert.ok(Number.isSafeInteger(page.result.before))
+  const previous = await reconnected.request('conversations:history', { conversationId, before: page.result.before, limit: 1 })
+  assert.equal(previous.result.messages[0].text, '较早的离线消息')
+  const newest = page.result.messages[0].messageId
+  const older = previous.result.messages[0].messageId
+  assert.equal((await carol.request('conversations:history', { conversationId })).code, 'CONVERSATION_NOT_FOUND')
+  assert.equal((await carol.request('conversations:read', { conversationId, messageId: newest })).code, 'CONVERSATION_NOT_FOUND')
+  assert.equal((await reconnected.request('conversations:read', { conversationId, messageId: newest })).result.unread, 0)
+  assert.equal((await reconnected.request('conversations:read', { conversationId, messageId: older })).result.unread, 0)
+  await reconnected.disconnect()
+  const final = await overlay.openClient()
+  await login(final, 'Bob')
+  assert.equal((await final.request('conversations:list')).result.conversations[0].unread, 0)
+  assert.equal((await carol.request('conversations:list')).result.conversations.length, 0)
+})
