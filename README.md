@@ -150,6 +150,10 @@ npm run server       # 中继 + 服务端节点 10.0.0.2:7000 + 网页入口 0.0
 | `CHAT_DB` | 账号数据库 | `data/accounts.sqlite` |
 | `AGENT_LOG` | 若叶睦工具调用记录 | 数据库同目录的 `agent-tool-calls.jsonl` |
 
+### 课程演示
+
+构建后运行 `npm run demo:course`，打开终端显示的本地地址。分别使用 `Alice`、`Bob`、`Carol` 和终端生成的临时演示口令登录三个浏览器会话。选择「本地演示」，按 [课堂展示分镜](docs/demo-script.md) 操作。该入口仅监听 `127.0.0.1`，账号和节点状态都保存在本次运行的内存中。可用 `COURSE_PORT` 指定端口。
+
 ### 部署
 
 当前部署在 `https://lain.candlest.cc`。服务端以 systemd 服务运行，监听 `127.0.0.1:8090`，nginx 负责 HTTPS 和 `/relay` 的 WebSocket 升级，配置见 `deploy/`：

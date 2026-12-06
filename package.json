@@ -13,6 +13,7 @@
     "build": "npm run build:wasm && npm run build:web",
     "build:gateway": "cargo build --manifest-path rustack/Cargo.toml",
     "server": "node server/index.js",
+    "demo:course": "node demo/course.mjs",
     "dev": "vite",
     "test": "node --test",
     "test:rust": "cargo test --manifest-path rustack/Cargo.toml",

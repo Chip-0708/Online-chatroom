@@ -92,7 +92,7 @@
   - 32 KiB 语音分块重组、超限/乱序/未登录拒绝与 Rustack 端到端传输（`test/voice-feature.test.js`）
 - **Rust 协议栈测试**：**16 / 16 通过（`overlay` 5 + `tcp_core` 11）**。
 
-### 2. 跨主机实机联调验证
+### 2. 基线版本的跨主机实机联调记录
 - **生产站点 `https://lain.candlest.cc`**：HTTPS 200、`/api/overlay` 与 `/api/overlay/stream` SSE 实机验证通过。
 - **`ylubu` 生态节点**：实机自发现 `github` / `hf` / `alphaxiv` 8 个工具，实时返回 GitHub 仓库、HuggingFace World Model 与 alphaXiv 论文链接。
 - **`h100` Slurm 节点（`utopai-m1`）**：实机自发现 4 台 8×H100 80GB 节点状态与在跑作业，`slurm_submit_dit_demo` 首次调用准确拦截并返回确认 Token。
@@ -102,29 +102,7 @@
 
 ## 六、可复现的构建、运行与部署说明
 
-```bash
-# 1. 安装依赖与构建 Rustack.wasm + 前端产包
-source ~/.cargo/env
-npm ci
-npm run build
-
-# 2. 运行全量测试
-npm test
-npm run test:rust
-
-# 3. 启动本地服务（默认 http://127.0.0.1:8080）
-cp .env.example .env   # 可选填入 DEEPSEEK_API_KEY 等；不填也可使用内置本地演示模式
-npm start
-
-# 4. 接入分布式自发现 Agent OS 节点（任意有网络的机器）
-AGENT_PASSWORD=<账号密码> node agent/ecosystem/node.js \
-  --server https://lain.candlest.cc \
-  --user <账号> \
-  --name <节点名>
-
-# 5. 部署到生产服务器（lain.candlest.cc）
-bash deploy/deploy-lain.sh
-```
+构建和启动命令见源码包 `README.md` 的「运行」与「课程演示」。构建后运行 `npm run demo:course` 可启动独立验收实例。操作顺序见 `docs/demo-script.md`。部署方式见 `README.md` 的「部署」及 `deploy/`。
 
 ---
 
