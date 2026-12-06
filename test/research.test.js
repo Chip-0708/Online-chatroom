@@ -136,14 +136,20 @@ test('完整 4 阶段流转（mock models + mock fetcher）、证据聚合、节
     defaultAssistant: 'mock-llm',
     async complete(id, opts) {
       modelCalls.push({ id, input: opts.input })
-      if (modelCalls.length === 1) {
+      if (opts.system.includes('Planner Agent')) {
         return JSON.stringify({
-          summary: '拆解为学术前沿与工程生态两个核心方向',
-          subQuestions: ['World Model 2026 代表论文有哪些？', '开源框架与模型现状如何？'],
-          queries: { arxiv: 'world model VLA', github: 'claw orchestrator', huggingface: 'world-model' },
+          summary: '拆解为学术前沿、开源框架与模型',
+          tasks: [
+            { question: 'World Model 2026 代表论文有哪些？', source: 'arxiv', query: 'world model VLA' },
+            { question: '有哪些开源 Agent 框架？', source: 'github', query: 'claw orchestrator' },
+            { question: '有哪些可用模型？', source: 'huggingface', query: 'world-model' },
+          ],
         })
       }
-      if (modelCalls.length === 2) {
+      if (opts.system.includes('Researcher Agent')) {
+        return JSON.stringify({ finding: `独立研究 ${opts.input.question}`, evidenceIds: [...opts.input.evidence.map(({ id }) => id), 'fake'] })
+      }
+      if (opts.system.includes('Verifier Agent')) {
         return JSON.stringify({
           score: 92,
           needsReplan: false,
@@ -206,7 +212,13 @@ test('完整 4 阶段流转（mock models + mock fetcher）、证据聚合、节
   assert.equal(last.status, 'done')
   assert.equal(last.replanned, false)
   assert.equal(last.verification.score, 92)
-  assert.equal(last.evidence.length, 4) // 2 arxiv + 1 github + 1 hf
+  assert.equal(last.evidence.length, 4)
+  assert.equal(last.researchers.length, 3)
+  assert.ok(last.researchers.every((branch) => branch.status === 'done' && branch.mode === 'model'))
+  assert.ok(last.researchers.every((branch) => branch.finding.startsWith('独立研究') && !branch.evidenceIds.includes('fake')))
+  assert.equal(modelCalls.filter((call) => call.input.question).length, 3)
+  assert.ok(updates.some((run) => run.researchers.filter((branch) => branch.status === 'running').length >= 2))
+  assert.ok(last.verification.citationChecks.every((check) => check.status === 'retrieved'))
   assert.equal(authHeader, 'Bearer ghp_test_token')
   assert.ok(fetchedUrls.some((u) => u.includes('export.arxiv.org')))
   assert.ok(fetchedUrls.some((u) => u.includes('api.github.com')))
@@ -405,7 +417,7 @@ test('群聊研究命令向成员发布启动确认与公开摘要，详细状�
     defaultAssistant: 'demo',
     async complete(_id, { fallback }) {
       const plan = fallback.startsWith('{') ? JSON.parse(fallback) : null
-      if (plan?.queries) return JSON.stringify({ ...plan, summary: '所有者节点调研计划 private-node-plan' })
+      if (plan?.tasks) return JSON.stringify({ ...plan, summary: '所有者节点调研计划 private-node-plan' })
       return fallback
     },
   }
@@ -431,11 +443,14 @@ test('群聊研究命令向成员发布启动确认与公开摘要，详细状�
     const researchMessages = session.events
       .map((event) => event.message)
       .filter((message) => message?.sender.id === 'ai:research')
-    assert.equal(researchMessages.length, 2)
-    assert.ok(researchMessages.every(({ conversationId }) => conversationId === 'room:general'))
-    assert.match(researchMessages[0].text, /已启动.*Rustack TCP/)
-    assert.match(researchMessages[1].text, /【深度研究报告】Rustack TCP/)
-    assert.doesNotMatch(researchMessages[1].text, /private-node-plan/)
+    assert.ok(researchMessages.length > 2)
+    assert.ok(researchMessages.every(({ messageId, conversationId }) => conversationId === 'room:general' && messageId === researchMessages[0].messageId))
+    assert.equal(researchMessages[0].research.status, 'planning')
+    assert.ok(researchMessages.some(({ research }) => research.status === 'researching' && research.total > 0))
+    assert.equal(researchMessages.at(-1).research.status, 'done')
+    if (session === alice) assert.equal(researchMessages.at(-1).research.runId, runs[0].runId)
+    else assert.ok(researchMessages.every(({ research }) => !research.runId && !research.branches))
+    assert.doesNotMatch(JSON.stringify(researchMessages.at(-1)), /private-node-plan/)
   }
   assert.ok(!bob.events.some((event) => event.type === 'research:update'))
   assert.deepEqual((await chat.handle(bob, { type: 'research:list' })).runs, [])

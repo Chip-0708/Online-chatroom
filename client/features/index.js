@@ -1,3 +1,4 @@
+import ResearchCard from './research/ResearchCard.vue';
 import InspectionCard from './agent-os/InspectionCard.vue';
 import NodeOperationCard from './agent-os/NodeOperationCard.vue';
 /**
@@ -8,6 +9,7 @@ import { voiceFeature } from "./voice/index.js";
 
 export const FEATURES = [
   adminFeature,
+  { id: 'research-progress', messageAction: ResearchCard },
   { id: 'agent-os-operations', messageAction: NodeOperationCard },
   { id: 'agent-os-inspection', messageAction: InspectionCard },
   voiceFeature,

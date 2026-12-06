@@ -86,7 +86,8 @@ async function loadHistory() {
     const merged = new Map(result.runs.map(item => [item.runId, item]))
     for (const id of changed) merged.set(id, runs.value.get(id))
     runs.value = merged
-    if (!merged.has(selectedId.value)) selectedId.value = history.value[0]?.runId ?? null
+    if (!merged.has(selectedId.value)) selectRun(history.value[0]?.runId ?? null)
+    else if (!runs.value.get(selectedId.value)?.stages) selectRun(selectedId.value)
   } catch (error) { listError.value = `历史记录加载失败。${error.message || error}` }
   finally { loading.value = false; updatesDuringList = null }
 }
@@ -107,6 +108,13 @@ watch([selectedId, () => run.value?.status], ([id, status], [previousId, previou
 function selectRun(id) {
   selectedId.value = id
   mobileHistory.value = false
+  const summary = runs.value.get(id)
+  if (!summary || summary.stages) return
+  void request('get', { runId: id }).then(({ run: detail }) => {
+    if (runs.value.get(id) === summary) saveRun(detail)
+  }).catch((error) => {
+    if (selectedId.value === id) listError.value = error.message
+  })
 }
 async function start() {
   const text = topic.value.trim()
@@ -253,7 +261,6 @@ const blocks = computed(() => parseReport(run.value?.report || ''))
   <section class="workbench" lang="zh-CN" aria-label="深度研究工作台">
     <header class="masthead">
       <div class="wordmark"><h1>Multi-Agent Deep Research</h1></div>
-      <p class="route">Planner → Parallel Researchers <span>(alphaXiv/arXiv + GitHub + HuggingFace + Overlay Nodes)</span> → Critic/Verifier <span>(PhyAgentOS loop)</span> → Synthesizer</p>
     </header>
 
     <form class="composer" @submit.prevent="start">
@@ -309,9 +316,29 @@ const blocks = computed(() => parseReport(run.value?.report || ''))
         </div>
         <template v-else>
           <p v-if="run.error" class="error" role="alert">{{ run.error }}</p>
-          <details v-if="run.plan?.summary || run.plan?.subQuestions?.length" class="plan" :key="run.runId">
+          <details v-if="run.plan?.summary || run.plan?.tasks?.length" class="plan" :key="run.runId">
             <summary>研究计划</summary><p v-if="run.plan.summary">{{ run.plan.summary }}</p>
-            <ul v-if="run.plan.subQuestions?.length"><li v-for="(question, i) in run.plan.subQuestions" :key="i">{{ question }}</li></ul>
+            <ol v-if="run.plan.tasks?.length">
+              <li v-for="(task, index) in run.plan.tasks" :key="index">{{ task.question }} · {{ sources[task.source] }}</li>
+            </ol>
+          </details>
+          <details v-if="run.researchers?.length" class="plan" :key="`${run.runId}-branches`" open>
+            <summary>研究分支 · {{ run.researchers.length }}</summary>
+            <ol class="researchers">
+              <li v-for="branch in run.researchers" :key="branch.branchId">
+                <strong>{{ branch.question }}</strong>
+                <div class="metadata">
+                  <span>{{ sources[branch.source] }}</span>
+                  <span>{{ statusLabels[branch.status] }}</span>
+                  <span>{{ branch.evidenceIds.length }} 条证据</span>
+                  <span v-if="branch.round > 1">补充检索</span>
+                  <span v-if="branch.mode === 'model'">模型分析</span>
+                </div>
+                <code>{{ branch.query }}</code>
+                <p v-if="branch.finding">{{ branch.finding }}</p>
+                <p v-if="branch.error" class="error">{{ branch.error }}</p>
+              </li>
+            </ol>
           </details>
           <div ref="tabBar" class="tab-bar" role="tablist" aria-label="研究结果" @keydown="navigateTabs">
             <button v-for="(label, key) in tabs" :id="`${prefix}-${key}`" :key="key" type="button" role="tab" :aria-controls="`${prefix}-panel-${key}`" :aria-selected="tab === key" :tabindex="tab === key ? 0 : -1" @click="tab = key">{{ label }}</button>
@@ -369,7 +396,7 @@ const blocks = computed(() => parseReport(run.value?.report || ''))
               </div>
               <h3>引文核查</h3><div v-if="verification.citationChecks?.length" class="scroll" tabindex="0" role="region" aria-label="引文核查表"><table>
                 <thead><tr><th scope="col">引用</th><th scope="col">来源</th><th scope="col">状态</th><th scope="col">说明</th></tr></thead>
-                <tbody><tr v-for="(check, i) in verification.citationChecks" :key="i"><td><span class="ref">{{ check.ref ?? check.id }}</span> <a v-if="safeUrl(check.url)" :href="safeUrl(check.url)" target="_blank" rel="noopener noreferrer">{{ check.title || check.url }}</a><template v-else>{{ check.title }}</template></td><td>{{ sources[sourceKey(check.source)] || check.source }}</td><td>{{ check.status }}</td><td>{{ check.note }}</td></tr></tbody>
+                <tbody><tr v-for="(check, i) in verification.citationChecks" :key="i"><td><span class="ref">{{ check.ref ?? check.id }}</span> <a v-if="safeUrl(check.url)" :href="safeUrl(check.url)" target="_blank" rel="noopener noreferrer">{{ check.title || check.url }}</a><template v-else>{{ check.title }}</template></td><td>{{ sources[sourceKey(check.source)] || check.source }}</td><td>{{ check.status === 'retrieved' ? '已检索' : check.status }}</td><td>{{ check.note }}</td></tr></tbody>
               </table></div><p v-else class="muted">暂无引文核查记录</p>
             </template>
             <p v-else class="placeholder">暂无核查结果</p>
@@ -406,7 +433,6 @@ const blocks = computed(() => parseReport(run.value?.report || ''))
 
 .wordmark h1 { color: var(--text); font: 500 clamp(1.8rem, 4vw, 3rem)/1.15 var(--font-book); letter-spacing: -.045em; }
 .masthead .route { margin-top: .7rem; max-width: 100ch; color: var(--muted); font: .8rem/1.7 var(--font-mono); }
-.route span { color: var(--text); }
 .composer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .7rem; padding: 1rem; background: var(--surface); }
 .field-label { display: grid; gap: .45rem; color: var(--text); font-weight: 600; }
 .input-row { display: flex; align-items: center; gap: .65rem; background: var(--surface-2); border: 1px solid var(--line); padding-inline: .8rem; }
@@ -457,7 +483,8 @@ const blocks = computed(() => parseReport(run.value?.report || ''))
 .empty p, .muted, .placeholder { color: var(--muted); }
 .plan { margin-top: 1rem; }
 .plan summary { cursor: pointer; width: fit-content; color: var(--text); }
-.plan p, .plan ul { margin-top: .5rem; }
+.plan p, .plan ol { margin-top: .5rem; }
+.researchers { display: grid; gap: .8rem; overflow-wrap: anywhere; }
 .tab-bar { display: flex; margin-top: 1.2rem; gap: .25rem; border-bottom: 1px solid var(--line); }
 .tab-bar button { background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--muted); padding: .65rem .9rem; }
 .tab-bar button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }

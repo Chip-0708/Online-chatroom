@@ -1,23 +1,19 @@
-// Multi-Agent Deep Research 引擎（融合 Claw Orchestrator 多引擎编排 + PhyAgentOS 认知规划-执行-验证闭环）。
-//
-// 协议（均要求已登录）：
-//   research:start    { topic, providerId?, maxSources?, allowReplan? } -> { runId, topic, providerId, status, stages, ... }
-//   research:cancel   { runId }                                         -> { runId, cancelled }
-//   research:list     {}                                                -> { runs: [...] }
-//   research:get      { runId }                                         -> { run }
-//   research:publish  { runId, to? }                                    -> { published, messageId, conversationId }
-//
-// 实时推送事件：
-//   research:update   { run }  （包含当前阶段、各 Agent 状态/耗时、证据列表、核验结果、最终报告与引用）
-
 import { randomUUID } from 'node:crypto'
+import { Annotation, END, Send, START, StateGraph } from '@langchain/langgraph'
 import { PUBLIC_CONVERSATION, privateConversationId } from '../../shared/messages.js'
 
 const MAX_TOPIC_LEN = 320
 const MAX_CONCURRENT_RUNS = 2
 const MAX_HISTORY_PER_USER = 12
 const FETCH_TIMEOUT_MS = 10_000
+const MAX_RUN_EVIDENCE = 14
+const REPORT_MAX_BYTES = 12000
 
+const SOURCES = ['arxiv', 'github', 'huggingface']
+const RESEARCH_STATE = Annotation.Root({
+  branches: Annotation(),
+  results: Annotation({ reducer: (previous, next) => previous.concat(next), default: () => [] }),
+})
 const STAGE_ORDER = ['planner', 'researcher', 'verifier', 'synthesizer']
 
 function decodeXmlEntities(text) {
@@ -48,7 +44,7 @@ export function parseArxivXml(xml, limit = 6) {
   for (const entry of entries) {
     if (results.length >= limit) break
     const rawId = entry.match(/<id>([\s\S]*?)<\/id>/)?.[1] ?? ''
-    const title = decodeXmlEntities(entry.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? '')
+    const title = decodeXmlEntities(entry.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? '').slice(0, 160)
     const summary = decodeXmlEntities(entry.match(/<summary>([\s\S]*?)<\/summary>/)?.[1] ?? '')
     const published = (entry.match(/<published>([\s\S]*?)<\/published>/)?.[1] ?? '').trim()
     const year = published.slice(0, 4) || 'N/A'
@@ -106,24 +102,15 @@ function extractKeywords(topic) {
   return clean.slice(0, 80)
 }
 
-function buildFallbackPlan(topic, nodeContext = []) {
-  const queryBase = extractKeywords(topic)
-  const subQuestions = [
-    `核心定义与 2024–2026 前沿方法：${topic} 的关键技术路线与代表性论文有哪些？`,
-    `开源生态与工程实现：围绕 ${topic} 最活跃的 GitHub 框架与 HuggingFace 模型现状如何？`,
-    `系统瓶颈、评测基准与开放风险：当前方案在可靠性、延迟或泛化上的主要挑战是什么？`,
-  ]
-  if (nodeContext.length > 0) {
-    subQuestions.push(`本地覆盖网络节点协同：在线节点（${nodeContext.map((n) => n.name).join('、')}）可如何参与该课题的本地实验或验证？`)
-  }
+function buildFallbackPlan(topic) {
+  const query = extractKeywords(topic)
   return {
-    summary: `将课题「${topic}」拆解为 ${subQuestions.length} 个互补子问题，覆盖学术前沿（arXiv/alphaXiv）、工程生态（GitHub）与开源模型（HuggingFace）。`,
-    subQuestions,
-    queries: {
-      arxiv: queryBase,
-      github: queryBase,
-      huggingface: queryBase.split(/\s+/).slice(0, 3).join(' '),
-    },
+    summary: '分别检索学术论文、开源实现和模型。',
+    tasks: [
+      { source: 'arxiv', question: `${topic} 有哪些代表性学术方法？`, query },
+      { source: 'github', question: `${topic} 有哪些开源实现？`, query },
+      { source: 'huggingface', question: `${topic} 有哪些公开可用的模型？`, query: query.split(/\s+/).slice(0, 3).join(' ') },
+    ],
   }
 }
 
@@ -147,24 +134,18 @@ function safeParseJson(text) {
   }
 }
 
-function sanitizePlan(parsed, topic, nodeContext) {
-  const fallback = buildFallbackPlan(topic, nodeContext)
-  if (!parsed || typeof parsed !== 'object') return fallback
-  const subQuestions = Array.isArray(parsed.subQuestions)
-    ? parsed.subQuestions.map((q) => String(q ?? '').trim()).filter(Boolean).slice(0, 4)
-    : []
-  const queries = parsed.queries && typeof parsed.queries === 'object' ? parsed.queries : {}
-  const arxivQ = typeof queries.arxiv === 'string' && queries.arxiv.trim() ? queries.arxiv.trim() : fallback.queries.arxiv
-  const githubQ = typeof queries.github === 'string' && queries.github.trim() ? queries.github.trim() : fallback.queries.github
-  const hfQ = typeof queries.huggingface === 'string' && queries.huggingface.trim() ? queries.huggingface.trim() : fallback.queries.huggingface
+function sanitizePlan(parsed, fallback) {
+  if (!Array.isArray(parsed?.tasks)) return fallback
+  const tasks = parsed.tasks.flatMap((item) => {
+    const question = typeof item?.question === 'string' ? item.question.trim().slice(0, 160) : ''
+    const query = typeof item?.query === 'string' ? item.query.trim().slice(0, 120) : ''
+    if (!question || !query || !SOURCES.includes(item.source)) return []
+    return [{ source: item.source, question, query }]
+  }).slice(0, 4)
+  if (tasks.length < 2) return fallback
   return {
-    summary: typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary.trim() : fallback.summary,
-    subQuestions: subQuestions.length >= 2 ? subQuestions : fallback.subQuestions,
-    queries: {
-      arxiv: arxivQ.slice(0, 120),
-      github: githubQ.slice(0, 120),
-      huggingface: hfQ.slice(0, 80),
-    },
+    summary: typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary.trim().slice(0, 240) : fallback.summary,
+    tasks,
   }
 }
 
@@ -189,7 +170,7 @@ function buildFallbackVerification(topic, plan, evidence) {
     title: item.title,
     source: item.source,
     url: item.url,
-    status: item.url ? 'verified' : 'unverified',
+    status: 'retrieved',
     note: item.source === 'arxiv'
       ? `arXiv:${item.arxivId} (${item.year}) · alphaXiv 可直达`
       : item.source === 'github'
@@ -215,8 +196,8 @@ function buildFallbackVerification(topic, plan, evidence) {
     suggestions,
     citationChecks,
     summary: needsReplan
-      ? `核验评分 ${score}/100：当前仅命中 ${total} 条证据（arXiv ${counts.arxiv} / GitHub ${counts.github} / HF ${counts.huggingface}），存在关键信息缺口，建议触发补充检索。`
-      : `核验评分 ${score}/100：已验证 ${total} 条外部一手证据（arXiv ${counts.arxiv} / GitHub ${counts.github} / HF ${counts.huggingface}），证据链完整，可进入综合报告撰写。`,
+      ? `证据覆盖评分 ${score}/100：当前仅命中 ${total} 条证据（arXiv ${counts.arxiv} / GitHub ${counts.github} / HF ${counts.huggingface}），存在关键信息缺口，建议触发补充检索。`
+      : `证据覆盖评分 ${score}/100：已检索 ${total} 条外部条目（arXiv ${counts.arxiv} / GitHub ${counts.github} / HF ${counts.huggingface}）。`,
   }
 }
 
@@ -226,15 +207,12 @@ function sanitizeVerification(parsed, topic, plan, evidence) {
   const score = Number.isFinite(Number(parsed.score))
     ? Math.max(0, Math.min(100, Math.round(Number(parsed.score))))
     : fallback.score
-  const gaps = Array.isArray(parsed.gaps)
-    ? parsed.gaps.map((g) => String(g ?? '').trim()).filter(Boolean).slice(0, 5)
-    : fallback.gaps
-  const contradictions = Array.isArray(parsed.contradictions)
-    ? parsed.contradictions.map((c) => String(c ?? '').trim()).filter(Boolean).slice(0, 5)
-    : []
-  const suggestions = Array.isArray(parsed.suggestions)
-    ? parsed.suggestions.map((s) => String(s ?? '').trim()).filter(Boolean).slice(0, 5)
-    : fallback.suggestions
+  const clean = (items, fallbackList) => Array.isArray(items)
+    ? items.filter((item) => typeof item === 'string').map((item) => item.trim().slice(0, 140)).filter(Boolean).slice(0, 5)
+    : fallbackList
+  const gaps = clean(parsed.gaps, fallback.gaps)
+  const contradictions = clean(parsed.contradictions, [])
+  const suggestions = clean(parsed.suggestions, fallback.suggestions)
   const needsReplan = typeof parsed.needsReplan === 'boolean' ? parsed.needsReplan : fallback.needsReplan
   const replanQuery = typeof parsed.replanQuery === 'string' && parsed.replanQuery.trim()
     ? parsed.replanQuery.trim().slice(0, 100)
@@ -248,7 +226,7 @@ function sanitizeVerification(parsed, topic, plan, evidence) {
     contradictions,
     suggestions,
     citationChecks: fallback.citationChecks,
-    summary: typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary.trim() : fallback.summary,
+    summary: typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary.trim().slice(0, 280) : fallback.summary,
   }
 }
 
@@ -268,13 +246,13 @@ function buildFallbackReport({ topic, plan, evidence, verification, nodeContext,
   lines.push(
     `本次调研由 **Planner → Parallel Researcher Swarm → Critic/Verifier → Synthesizer** 四阶段闭环完成`
     + `${replanned ? '（含 Verifier 触发的 1 轮 Bounded Replanning 补充检索）' : ''}，`
-    + `共检索并核验 **${evidence.length} 条外部一手证据**（arXiv/alphaXiv 论文 ${papers.length} 篇、GitHub 仓库 ${repos.length} 个、HuggingFace 模型 ${models.length} 个），`
-    + `事实核验综合评分 **${verification.score}/100**。`,
+    + `共检索 **${evidence.length} 条外部证据条目**（arXiv/alphaXiv 论文 ${papers.length} 篇、GitHub 仓库 ${repos.length} 个、HuggingFace 模型 ${models.length} 个），`
+    + `证据覆盖评分 **${verification.score}/100**。`,
   )
   lines.push('')
   lines.push('### 规划拆解的子问题')
-  for (const [i, q] of plan.subQuestions.entries()) {
-    lines.push(`${i + 1}. ${q}`)
+  for (const [i, task] of plan.tasks.entries()) {
+    lines.push(`${i + 1}. ${task.question}`)
   }
   lines.push('')
 
@@ -357,7 +335,7 @@ function buildFallbackReport({ topic, plan, evidence, verification, nodeContext,
     lines.push('')
   }
 
-  lines.push(`## ${nodeContext.length > 0 ? '6' : '5'}. 事实核验、风险与开放问题`)
+  lines.push(`## ${nodeContext.length > 0 ? '6' : '5'}. 证据评估、风险与开放问题`)
   lines.push('')
   lines.push(`- **核验结论**：${verification.summary}`)
   if (verification.gaps.length > 0) {
@@ -391,7 +369,7 @@ function buildPublishSummary(run, { includePlan = false } = {}) {
   const models = run.evidence.filter((e) => e.source === 'huggingface').slice(0, 1)
   const parts = [
     `【深度研究报告】${run.topic}`,
-    `核验评分：${run.verification?.score ?? '-'} / 100 · 证据：${run.evidence.length} 条${run.replanned ? '（含补充检索）' : ''}`,
+    `证据覆盖评分：${run.verification?.score ?? '-'} / 100 · 证据：${run.evidence.length} 条${run.replanned ? '（含补充检索）' : ''}`,
   ]
   if (includePlan && run.plan?.summary) parts.push(`概览：${run.plan.summary}`)
   if (papers.length > 0) {
@@ -451,7 +429,7 @@ async function searchGithub(query, { fetcher, signal, env, limit = 4 }) {
   return items.slice(0, limit).map((repo) => ({
     id: `github:${repo.full_name ?? repo.id}`,
     source: 'github',
-    title: repo.full_name || repo.name || 'unknown',
+    title: String(repo.full_name || repo.name || 'unknown').slice(0, 160),
     summary: String(repo.description ?? '').slice(0, 320),
     stars: Number(repo.stargazers_count ?? 0),
     forks: Number(repo.forks_count ?? 0),
@@ -475,7 +453,7 @@ async function searchHuggingFace(query, { fetcher, signal, limit = 4 }) {
     return {
       id: `hf:${modelId}`,
       source: 'huggingface',
-      title: modelId,
+      title: String(modelId).slice(0, 160),
       summary: model.pipeline_tag
         ? `任务类型：${model.pipeline_tag} · 标签：${(model.tags ?? []).slice(0, 4).join(', ')}`
         : `标签：${(model.tags ?? []).slice(0, 5).join(', ')}`,
@@ -495,7 +473,7 @@ function createInitialStages() {
       : id === 'researcher'
         ? 'Researcher Swarm · 并行检索'
         : id === 'verifier'
-          ? 'Critic / Verifier · 事实核验'
+          ? 'Verifier · 证据评估'
           : 'Synthesizer · 报告撰写',
     status: 'pending', // pending | running | done | error | cancelled
     startedAt: null,
@@ -505,7 +483,7 @@ function createInitialStages() {
   }))
 }
 
-function cloneRun(run) {
+function runDetails(run) {
   return {
     runId: run.runId,
     ownerId: run.ownerId,
@@ -517,15 +495,22 @@ function cloneRun(run) {
     updatedAt: run.updatedAt,
     finishedAt: run.finishedAt,
     replanned: run.replanned,
-    nodeContext: run.nodeContext,
+    nodeContext: run.nodeContext.map(({ name, ip, tools }) => ({
+      name, ip, tools: tools.slice(0, 6).map(({ name }) => ({ name })),
+    })),
     stages: run.stages.map((s) => ({ ...s })),
     plan: run.plan,
+    researchers: run.researchers.map((branch) => ({ ...branch })),
     sourceStats: { ...run.sourceStats },
     evidence: run.evidence,
     verification: run.verification,
     report: run.report,
     error: run.error,
   }
+}
+
+function runSummary({ runId, topic, providerId, status, createdAt, updatedAt, finishedAt }) {
+  return { runId, topic, providerId, status, createdAt, updatedAt, finishedAt }
 }
 
 export function createResearchFeature({
@@ -561,7 +546,27 @@ export function createResearchFeature({
 
     function emitUpdate(run) {
       run.updatedAt = new Date().toISOString()
-      sendTo(run.ownerId, { type: 'research:update', run: cloneRun(run) })
+      sendTo(run.ownerId, { type: 'research:update', run: runDetails(run) })
+      if (run.card) publishCard(run, 'message:update')
+    }
+
+    function publishCard(run, type) {
+      const research = {
+        topic: run.topic,
+        status: run.status,
+        settled: run.researchers.filter((branch) => ['done', 'error', 'cancelled'].includes(branch.status)).length,
+        total: run.researchers.length,
+      }
+      const message = {
+        ...run.card,
+        text: run.status === 'done' ? buildPublishSummary(run) : '',
+        research,
+      }
+      for (const session of online.values()) {
+        if (!session.isOpen()) continue
+        const owned = session.user.id === run.ownerId
+        session.send({ type, message: owned ? { ...message, research: { ...research, runId: run.runId } } : message })
+      }
     }
 
     function setStage(run, stageId, patch) {
@@ -603,40 +608,74 @@ export function createResearchFeature({
       }
     }
 
-    async function runResearchSwarm(queries, { signal, limit = 4 }) {
-      const tasks = [
-        searchArxiv(queries.arxiv, { fetcher, signal, limit })
-          .then((items) => ({ source: 'arxiv', ok: true, items }))
-          .catch((error) => {
-            if (signal?.aborted) throw error
-            return { source: 'arxiv', ok: false, items: [], error: error.message }
-          }),
-        searchGithub(queries.github, { fetcher, signal, env, limit })
-          .then((items) => ({ source: 'github', ok: true, items }))
-          .catch((error) => {
-            if (signal?.aborted) throw error
-            return { source: 'github', ok: false, items: [], error: error.message }
-          }),
-        searchHuggingFace(queries.huggingface, { fetcher, signal, limit })
-          .then((items) => ({ source: 'huggingface', ok: true, items }))
-          .catch((error) => {
-            if (signal?.aborted) throw error
-            return { source: 'huggingface', ok: false, items: [], error: error.message }
-          }),
-      ]
-      const settled = await Promise.all(tasks)
-      signal?.throwIfAborted()
-      const evidence = []
-      const stats = {}
-      for (const entry of settled) {
-        stats[entry.source] = {
-          ok: entry.ok,
-          count: entry.items.length,
-          error: entry.error ?? null,
+    const searchers = { arxiv: searchArxiv, github: searchGithub, huggingface: searchHuggingFace }
+
+    async function runResearchSwarm(run, tasks, { signal, limit, round }) {
+      const branches = tasks.map((task, index) => ({
+        ...task, branchId: `${round}-${index + 1}`, round, status: 'pending',
+        finding: '', evidenceIds: [], mode: 'sources', error: null,
+      }))
+      run.researchers.push(...branches)
+      emitUpdate(run)
+      const graph = new StateGraph(RESEARCH_STATE)
+        .addNode('researcher', async ({ branchId }) => {
+          const branch = branches.find((item) => item.branchId === branchId)
+          const started = performance.now()
+          branch.status = 'running'
+          emitUpdate(run)
+          let evidence = []
+          try {
+            evidence = await searchers[branch.source](branch.query, { fetcher, signal, env, limit })
+            signal.throwIfAborted()
+            branch.evidenceIds = evidence.map((item) => item.id)
+            if (evidence.length && run.providerId !== 'demo') {
+              const assessment = await callModel(run.providerId, {
+                system: '你是独立的 Researcher Agent。根据给出的公开检索结果回答单个子问题。明确区分证据和推断，返回 JSON {"finding":"不超过 300 字的结论","evidenceIds":["支持结论的输入条目 ID"]}。',
+                input: { question: branch.question, evidence },
+                fallback: '',
+                signal,
+                maxTokens: 420,
+              })
+              signal.throwIfAborted()
+              const parsed = safeParseJson(assessment)
+              if (typeof parsed?.finding === 'string' && parsed.finding.trim() && Array.isArray(parsed.evidenceIds)) {
+                const allowed = new Set(branch.evidenceIds)
+                const selected = [...new Set(parsed.evidenceIds.filter((id) => allowed.has(id)))]
+                if (selected.length) {
+                  branch.mode = 'model'
+                  branch.finding = parsed.finding.trim().slice(0, 320)
+                  branch.evidenceIds = selected
+                }
+              }
+            }
+            branch.status = 'done'
+          } catch (error) {
+            if (signal.aborted) throw error
+            branch.status = 'error'
+            branch.error = error.message
+          } finally {
+            branch.durationMs = Math.round(performance.now() - started)
+            if (!signal.aborted) emitUpdate(run)
+          }
+          return { results: [evidence] }
+        })
+        .addConditionalEdges(START, ({ branches: ids }) => ids.map((branchId) => new Send('researcher', { branchId })), ['researcher'])
+        .addEdge('researcher', END)
+        .compile()
+      const { results } = await graph.invoke({ branches: branches.map((branch) => branch.branchId) }, {
+        signal, maxConcurrency: 3, callbacks: [],
+      })
+      signal.throwIfAborted()
+      run.evidence = dedupeEvidence([...run.evidence, ...results.flat()]).slice(0, MAX_RUN_EVIDENCE)
+      for (const source of SOURCES) {
+        const matching = run.researchers.filter((branch) => branch.source === source)
+        const ok = matching.some((branch) => branch.status === 'done')
+        run.sourceStats[source] = {
+          ok,
+          count: run.evidence.filter((item) => item.source === source).length,
+          error: ok ? null : matching.at(-1)?.error ?? null,
         }
-        evidence.push(...entry.items)
       }
-      return { evidence, stats }
     }
 
     async function executePipeline(run, { maxSources, allowReplan, signal }) {
@@ -647,27 +686,27 @@ export function createResearchFeature({
         setStage(run, 'planner', { status: 'running', startedAt: new Date().toISOString(), detail: '拆解子问题并生成多源检索查询...' })
         emitUpdate(run)
 
-        const fallbackPlan = buildFallbackPlan(run.topic, run.nodeContext)
+        const fallbackPlan = buildFallbackPlan(run.topic)
         const planRaw = await callModel(run.providerId, {
           system: [
             '你是 Multi-Agent Deep Research 的 Planner Agent。',
-            '请将用户研究课题拆解为 2–4 个互补子问题，并为 arXiv、GitHub、HuggingFace 分别生成精准英文检索关键词。',
+            '请将研究课题拆解为 2–4 个独立研究任务。每个任务包含可回答的子问题、一个来源（arxiv、github 或 huggingface）及短英文查询。来源按课题选择，可复用同一来源。',
             '严格输出 JSON，不要包含额外解释：',
-            '{"summary":"简短规划说明","subQuestions":["..."],"queries":{"arxiv":"...","github":"...","huggingface":"..."}}',
+            '{"summary":"简短规划说明","tasks":[{"question":"子问题","source":"arxiv","query":"english keywords"}]}',
           ].join('\n'),
-          input: { topic: run.topic, onlineNodes: run.nodeContext },
+          input: { topic: run.topic },
           fallback: JSON.stringify(fallbackPlan),
           signal,
           maxTokens: 700,
         })
         signal.throwIfAborted()
 
-        run.plan = sanitizePlan(safeParseJson(planRaw), run.topic, run.nodeContext)
+        run.plan = sanitizePlan(safeParseJson(planRaw), fallbackPlan)
         setStage(run, 'planner', {
           status: 'done',
           finishedAt: new Date().toISOString(),
           durationMs: Date.now() - t1,
-          detail: `已拆解 ${run.plan.subQuestions.length} 个子问题 · arXiv="${run.plan.queries.arxiv}"`,
+          detail: `已分派 ${run.plan.tasks.length} 个子问题`,
         })
         emitUpdate(run)
 
@@ -681,14 +720,12 @@ export function createResearchFeature({
         })
         emitUpdate(run)
 
-        const firstRound = await runResearchSwarm(run.plan.queries, { signal, limit: maxSources })
-        run.evidence = dedupeEvidence(firstRound.evidence)
-        run.sourceStats = firstRound.stats
+        await runResearchSwarm(run, run.plan.tasks, { signal, limit: maxSources, round: 1 })
         setStage(run, 'researcher', {
           status: 'done',
           finishedAt: new Date().toISOString(),
           durationMs: Date.now() - t2,
-          detail: `命中 ${run.evidence.length} 条证据（arXiv ${firstRound.stats.arxiv.count} / GitHub ${firstRound.stats.github.count} / HF ${firstRound.stats.huggingface.count}）`,
+          detail: `检索得到 ${run.evidence.length} 条证据`,
         })
         emitUpdate(run)
 
@@ -698,7 +735,7 @@ export function createResearchFeature({
         setStage(run, 'verifier', {
           status: 'running',
           startedAt: new Date().toISOString(),
-          detail: '核验引用真实性、证据覆盖度与信息缺口...',
+          detail: '评估证据覆盖度和信息缺口…',
         })
         emitUpdate(run)
 
@@ -706,7 +743,7 @@ export function createResearchFeature({
           const fallbackVer = buildFallbackVerification(run.topic, run.plan, evidenceList)
           const verRaw = await callModel(run.providerId, {
             system: [
-              '你是 Multi-Agent Deep Research 的 Critic / Verifier Agent（借鉴 PhyAgentOS 认知验证闭环）。',
+              '你是 Multi-Agent Deep Research 的 Verifier Agent。',
               '请根据检索到的真实证据列表，评估证据充分性、信息缺口和潜在矛盾；若存在关键缺口，设置 needsReplan=true 并给出更宽泛的英文 replanQuery。',
               '严格输出 JSON：',
               '{"score":0-100,"needsReplan":false,"replanQuery":"","summary":"...","gaps":["..."],"contradictions":["..."],"suggestions":["..."]}',
@@ -714,7 +751,7 @@ export function createResearchFeature({
             input: {
               topic: run.topic,
               round: roundLabel,
-              subQuestions: run.plan.subQuestions,
+              researchers: run.researchers.map(({ question, source, finding, evidenceIds }) => ({ question, source, finding, evidenceIds })),
               evidence: evidenceList.map((e) => ({ id: e.id, source: e.source, title: e.title, year: e.year, stars: e.stars, downloads: e.downloads, url: e.url })),
             },
             fallback: JSON.stringify(fallbackVer),
@@ -736,30 +773,9 @@ export function createResearchFeature({
           })
           emitUpdate(run)
 
-          const replanQueries = {
-            arxiv: verification.replanQuery,
-            github: verification.replanQuery,
-            huggingface: verification.replanQuery,
-          }
-          const secondRound = await runResearchSwarm(replanQueries, { signal, limit: maxSources })
-          run.evidence = dedupeEvidence([...run.evidence, ...secondRound.evidence])
-          run.sourceStats = {
-            arxiv: {
-              ok: run.sourceStats.arxiv.ok || secondRound.stats.arxiv.ok,
-              count: run.evidence.filter((e) => e.source === 'arxiv').length,
-              error: secondRound.stats.arxiv.ok ? null : run.sourceStats.arxiv.error,
-            },
-            github: {
-              ok: run.sourceStats.github.ok || secondRound.stats.github.ok,
-              count: run.evidence.filter((e) => e.source === 'github').length,
-              error: secondRound.stats.github.ok ? null : run.sourceStats.github.error,
-            },
-            huggingface: {
-              ok: run.sourceStats.huggingface.ok || secondRound.stats.huggingface.ok,
-              count: run.evidence.filter((e) => e.source === 'huggingface').length,
-              error: secondRound.stats.huggingface.ok ? null : run.sourceStats.huggingface.error,
-            },
-          }
+          const query = verification.replanQuery
+          const tasks = SOURCES.map((source) => ({ source, query, question: `补充检索 ${run.topic}` }))
+          await runResearchSwarm(run, tasks, { signal, limit: maxSources, round: 2 })
           setStage(run, 'researcher', {
             detail: `含补充检索共命中 ${run.evidence.length} 条证据（arXiv ${run.sourceStats.arxiv.count} / GitHub ${run.sourceStats.github.count} / HF ${run.sourceStats.huggingface.count}）`,
           })
@@ -773,7 +789,7 @@ export function createResearchFeature({
           status: 'done',
           finishedAt: new Date().toISOString(),
           durationMs: Date.now() - t3,
-          detail: `核验评分 ${verification.score}/100${run.replanned ? ' · 已完成补充检索' : ''} · ${verification.citationChecks.length} 条引用已核查`,
+          detail: `证据覆盖评分 ${verification.score}/100${run.replanned ? ' · 已完成补充检索' : ''} · ${verification.citationChecks.length} 条来源记录`,
         })
         emitUpdate(run)
 
@@ -806,6 +822,7 @@ export function createResearchFeature({
             topic: run.topic,
             plan: run.plan,
             verification: run.verification,
+            researchers: run.researchers.map(({ question, finding, evidenceIds }) => ({ question, finding, evidenceIds })),
             onlineNodes: run.nodeContext,
             evidence: run.evidence,
           },
@@ -815,7 +832,9 @@ export function createResearchFeature({
         })
         signal.throwIfAborted()
 
-        run.report = typeof reportText === 'string' && reportText.trim().length > 40 ? reportText.trim() : fallbackReport
+        const report = typeof reportText === 'string' && reportText.trim().length > 40 ? reportText.trim() : fallbackReport
+        const reportBytes = Buffer.from(report)
+        run.report = reportBytes.subarray(0, REPORT_MAX_BYTES).toString('utf8').replace(/\uFFFD$/u, '')
         setStage(run, 'synthesizer', {
           status: 'done',
           finishedAt: new Date().toISOString(),
@@ -829,6 +848,9 @@ export function createResearchFeature({
       } catch (error) {
         if (signal.aborted || error?.name === 'AbortError') {
           run.status = 'cancelled'
+          for (const branch of run.researchers) {
+            if (branch.status === 'pending' || branch.status === 'running') branch.status = 'cancelled'
+          }
           run.finishedAt = new Date().toISOString()
           for (const s of run.stages) {
             if (s.status === 'running') {
@@ -885,7 +907,7 @@ export function createResearchFeature({
       const maxSources = Math.max(1, Math.min(6, Number(payload?.maxSources) || 4))
       const allowReplan = payload?.allowReplan !== false
 
-      const nodeContext = agentNodes?.list ? agentNodes.list(userId) : []
+      const nodeContext = agentNodes?.list(userId).slice(0, 4) ?? []
       const runId = randomUUID()
       const now = new Date().toISOString()
       const run = {
@@ -902,6 +924,7 @@ export function createResearchFeature({
         nodeContext,
         stages: createInitialStages(),
         plan: null,
+        researchers: [],
         sourceStats: {
           arxiv: { ok: false, count: 0, error: null },
           github: { ok: false, count: 0, error: null },
@@ -927,14 +950,13 @@ export function createResearchFeature({
       const controller = new AbortController()
       controllers.set(runId, controller)
 
-      queueMicrotask(async () => {
-        await executePipeline(run, { maxSources, allowReplan, signal: controller.signal })
-        if (publishToGroup && run.status === 'done') {
-          broadcast(researchMessage(buildPublishSummary(run)))
-        }
-      })
+      if (publishToGroup) {
+        run.card = researchMessage('').message
+        publishCard(run, 'message')
+      }
+      queueMicrotask(() => executePipeline(run, { maxSources, allowReplan, signal: controller.signal }))
 
-      return cloneRun(run)
+      return runDetails(run)
     }
 
     return {
@@ -959,7 +981,7 @@ export function createResearchFeature({
 
         'research:list'(session) {
           const store = userRuns.get(session.user.id)
-          const runs = store ? [...store.values()].reverse().map(cloneRun) : []
+          const runs = store ? [...store.values()].reverse().map(runSummary) : []
           return { runs }
         },
 
@@ -970,7 +992,7 @@ export function createResearchFeature({
           if (!run) {
             throw new ChatError('RESEARCH_NOT_FOUND', '找不到对应的深度研究任务。')
           }
-          return { run: cloneRun(run) }
+          return { run: runDetails(run) }
         },
 
         'research:publish'(session, payload) {
@@ -1028,8 +1050,7 @@ export function createResearchFeature({
         const match = message.text.match(/^\/(?:研究|research)(?:\s+([\s\S]+))?$/i)
         if (!match) return
         try {
-          const run = startResearch(session, { topic: match[1] }, { publishToGroup: true })
-          broadcast(researchMessage(`已启动深度研究「${run.topic}」。完成后将在群聊发布摘要。`))
+          startResearch(session, { topic: match[1] }, { publishToGroup: true })
         } catch (error) {
           if (!(error instanceof ChatError)) throw error
           sendTo(session.user.id, researchMessage(error.message))

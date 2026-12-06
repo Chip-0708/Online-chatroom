@@ -24,7 +24,7 @@
    - 支持按节点名精确调用或按能力标签（`discover_nodes` / `call_node_tool`）自动路由到最健康节点；所有高风险操作（重启 `bt` 服务、提交 H100 DiT/WAM/VLA Slurm 作业、创建定时任务）均在节点内部执行 **一次性、2 分钟过期、与参数强绑定的二次确认 Token 机制**，并硬编码禁止重启 `lain.service` 与 `sshd`。聊天与管理面板使用同一确认入口。节点返回的凭据保存在服务端，发起者通过操作卡片确认并接收回执。
 
 4. **Multi-Agent Deep Research 引擎（`server/features/research.js`）**：
-   - 实现四阶段多智能体编排闭环：**Planner（课题拆解）→ Parallel Researcher Swarm（并发检索 alphaXiv/arXiv、GitHub、HuggingFace 与在线覆盖网络节点）→ Critic/Verifier（事实与引用核验，必要时触发 1 轮 Bounded Replanning）→ Synthesizer（结构化报告生成与一键摘要广播回聊天室）**。
+   - 研究编排见 [`server/features/research.js`](../server/features/research.js)。验收时分别观察群聊中的进度卡、发起者的分支结果和普通成员的访问范围。
 
 5. **原创 Wired / Lain 视觉与多模态语音交互**：
    - 暖纸白为默认主题，支持暖炭黑切换。登录页显示实际的 WASM 加载、覆盖网租约与 TCP 状态。节点、拓扑与研究历史集中在管理面板，消息输入和朗读功能位于聊天室。
@@ -73,7 +73,9 @@
 本次使用三个独立浏览器会话、内存账号数据库、本地演示模型及隔离节点 `demo-lab`。验收操作更新该节点内的演示状态，并返回版本号 `1`。录屏展示中继链路关闭后在线人数由 3 变为 2，重连后恢复为 3。静默断网由自动化测试单独覆盖。
 
 ### 4. Multi-Agent Deep Research 深度研究与 Critic 核验
-![深度研究工作台](shots/e-research.png)
+![深度研究工作台与并行研究分支](shots/e-research.png)
+
+画面来自隔离浏览器实例。两条研究分支调用真实 GitHub 和 arXiv 检索，模型响应使用验收用例。
 
 ---
 
