@@ -4,6 +4,8 @@ import OverlayView from "../overlay/OverlayView.vue"
 import AgentOsView from "../agent-os/AgentOsView.vue"
 import ResearchView from "../research/ResearchView.vue"
 
+defineProps({ active: { type: Boolean, default: true } })
+
 const tab = ref("overlay")
 const tabs = [
   { id: "overlay", label: "网络拓扑", meta: "Rustack / SSE" },
@@ -35,9 +37,9 @@ const tabs = [
       </div>
     </header>
     <div class="admin-body">
-      <OverlayView v-if="tab === 'overlay'" />
-      <AgentOsView v-else-if="tab === 'agent-os'" />
-      <ResearchView v-else />
+      <OverlayView v-if="active && tab === 'overlay'" />
+      <AgentOsView v-if="tab === 'agent-os'" />
+      <ResearchView v-if="tab === 'research'" />
     </div>
   </section>
 </template>

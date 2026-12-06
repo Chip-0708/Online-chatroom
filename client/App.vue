@@ -670,7 +670,7 @@ function onComposerKeydown(event) {
 
     <component
       :is="feature.view" v-for="feature in viewFeatures" v-show="selected === featureKey(feature)"
-      :key="feature.id" class="feature-view"
+      :key="feature.id" :active="selected === featureKey(feature)" class="feature-view"
     />
 
     <section v-show="selected !== AI_CONVERSATION && !showingFeature" class="conversation" aria-labelledby="conversation-title">

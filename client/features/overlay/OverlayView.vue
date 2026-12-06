@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, inject, onMounted, onUnmounted, reactive, ref } from 'vue'
 import {
   DROP_REASONS,
   DROP_REASON_SHORT,
@@ -15,7 +15,6 @@ import {
 
 const app = inject('app', null)
 const selfIp = computed(() => app?.overlay?.value?.ip ?? '')
-const isActive = computed(() => !app?.selected || app.selected.value === 'feature:overlay')
 
 const canvasEl = ref(null)
 const stageEl = ref(null)
@@ -154,13 +153,14 @@ function enqueuePackets(batch) {
 
   recentRates.push({ at: Date.now(), count: total })
 
-  if (document.hidden || !isActive.value) return
+  if (document.hidden) return
 
   // 若单批包过多，做均匀抽样，避免画布过载
   const budget = Math.max(0, MAX_ACTIVE_PACKETS - activePackets.length)
-  const stride = budget > 0 && items.length > budget ? Math.ceil(items.length / budget) : 1
+  if (!budget) return
+  const stride = items.length > budget ? Math.ceil(items.length / budget) : 1
 
-  for (let i = 0; i < items.length; i += stride) {
+  for (let i = 0; i < items.length && activePackets.length < MAX_ACTIVE_PACKETS; i += stride) {
     const pkt = items[i]
     const info = classifyPacket(pkt)
     const jitter = (i % 6) * 14
@@ -539,7 +539,7 @@ function tick(now) {
 }
 
 function syncLoop() {
-  const shouldPause = document.hidden || !isActive.value
+  const shouldPause = document.hidden
   isPaused = shouldPause
   if (shouldPause) {
     if (rafId) {
@@ -555,10 +555,6 @@ function syncLoop() {
 function onVisibilityChange() {
   syncLoop()
 }
-
-watch(isActive, () => {
-  syncLoop()
-})
 
 onMounted(() => {
   connectStream()
@@ -692,6 +688,7 @@ onUnmounted(() => {
 
 <style scoped>
 .overlay-view {
+  height: 100%;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -773,7 +770,7 @@ onUnmounted(() => {
 .overlay-stage {
   flex: 1;
   position: relative;
-  min-height: 0;
+  min-height: 300px;
   overflow: hidden;
 }
 
