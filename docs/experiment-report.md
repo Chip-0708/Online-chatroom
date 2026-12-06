@@ -1,6 +1,6 @@
 # 实验说明文档：WIRED // lain — 基于用户态 TCP 覆盖网络的分布式 Agent OS 与多智能体聊天系统
 
-> 本报告中的课程验收画面来自 `ylubu` 上的隔离实例。
+> 本报告中的课程验收画面来自 `ylubu` 上的隔离实例。当前运行验收见 [Agent OS 验收-261207](agent-os-acceptance-261207.md)。
 > 演示稿：`slides/index.html`（零依赖浏览器直接打开放映，按 `F` 全屏、`P` 导出 PDF）  
 > 15 分钟录屏分镜：`docs/demo-script.md`
 
@@ -15,11 +15,11 @@
    - 通过单一 WebSocket 中继承载虚拟 `10.0.0.0/24` 覆盖网络：支持租约分配、源地址防伪造校验、TTL 递减、IPv4/TCP 校验和验证、主机不可达 ICMP 生成以及逐包 SSE 摘要流（`GET /api/overlay/stream`）。
    - 针对 WebSocket 覆盖网络链路特征实施四项 RFC 传输优化（覆盖网络 MTU/MSS、RFC 6298 自适应 RTO、RFC 5681 延迟 ACK 与捎带确认、Keepalive + R2 静默断网检测），在保持 20 秒内检测静默断网的同时大幅降低首条消息耗时与 RTT 抖动下的包数开销（详见 `docs/network-optimization.md`）。
 
-2. **统一多 AI 人设与最小授权边界（`server/agents/`）**：
+2. **Oh My Pi 与统一人设授权（`server/agents/`）**：
    - 将「若叶睦」「群聊助手」「小火人」统一为声明式 `Persona` 配置与单一工具调用运行时（`server/agents/runtime.js`），消除历史代码重复与授权不一致问题。
    - 所有 AI 人设读取聊天记录必须经由统一工具 `read_chat_history`，严格按成员授权开关（`ai:consent`）过滤，未授权成员的发言对所有人设不可见；同时按人设施加工具白名单（如群聊助手不可调用分布式节点工具）。
 
-3. **自发现分布式 Agent OS（借鉴 Claw Orchestrator & PhyAgentOS）**：
+3. **自发现分布式 Agent OS**：
    - 任意主机（阿里云 `bt` 运维服务器、实验室 `ylubu`、H100 Slurm 计算集群 `utopai-m1`、本地 Mac/Tailscale 节点）均可作为无公网 IP 依赖的 Agent 节点接入覆盖网络，自动探测本机能力标签（`capabilities`）与硬件/网络元数据（`meta`），定时通过 `node:heartbeat` 上报负载、内存与 GPU 指标。
    - 支持按节点名精确调用或按能力标签（`discover_nodes` / `call_node_tool`）自动路由到最健康节点；所有高风险操作（重启 `bt` 服务、提交 H100 DiT/WAM/VLA Slurm 作业、创建定时任务）均在节点内部执行 **一次性、2 分钟过期、与参数强绑定的二次确认 Token 机制**，并硬编码禁止重启 `lain.service` 与 `sshd`。聊天与管理面板使用同一确认入口。节点返回的凭据保存在服务端，发起者通过操作卡片确认并接收回执。
 
@@ -47,7 +47,10 @@
 
 - `rustack/`：用户态 IPv4/TCP/ICMP 协议栈核心与 WASM 导出。
 - `shared/overlay/relay.js` & `server/overlay-stream.js`：虚拟网段中继、租约、ICMP 生成与普通 HTTP SSE 实时包摘要流。
-- `server/agents/{personas.js,tools.js,runtime.js}`：统一多 AI 人设、工具注册表、授权过滤与工具调用循环。
+- `server/agents/{personas.js,tools.js,runtime.js}`：人设、授权工具和消息发布。
+- `server/agents/omp.js`：Oh My Pi RPC 进程生命周期、宿主工具回调和取消。
+- `server/public-search.js`：群聊和研究任务共用的公开资料检索。
+- `agent/bash/`：预配置脚本、节点内确认和 Bubblewrap 执行。
 - `server/agent-nodes.js` & `server/features/agent-os.js`：分布式节点自发现、心跳监控、能力路由与跨用户隔离鉴权。
 - `agent/ops/{tools.js,node.js}` & `agent/ecosystem/{tools.js,node.js}`：运维安全节点（白名单 + 二次确认）与生态自发现节点（Tailscale / GitHub / HuggingFace / alphaXiv / Slurm DiT-WAM-VLA）。
 - `server/features/research.js` & `client/features/research/ResearchView.vue`：四阶段 Multi-Agent Deep Research 引擎与前端工作台。
@@ -69,6 +72,7 @@
 ### 3. 分布式自发现 Agent OS 与高危操作二次确认
 ![发起者看到待确认操作](shots/course-node-confirm.png)
 ![原卡片更新为已完成并展示节点回执](shots/course-node-result.png)
+![节点调用与心跳指标](shots/agent-health.png)
 
 本次使用三个独立浏览器会话、内存账号数据库、本地演示模型及隔离节点 `demo-lab`。验收操作更新该节点内的演示状态，并返回版本号 `1`。录屏展示中继链路关闭后在线人数由 3 变为 2，重连后恢复为 3。静默断网由自动化测试单独覆盖。
 
@@ -84,7 +88,7 @@
 ### 1. 自动化测试套件（全量通过）
 执行命令：`source ~/.cargo/env && npm run build && npm test && npm run test:rust`
 
-- **Node.js 集成与单元测试**：**68 / 68 通过**，覆盖：
+- **Node.js 集成与单元测试**：**81 / 81 通过**，覆盖：
   - 基础聊天、私聊隔离、重启后历史分帧恢复、异常断线与静默断网 20s Keepalive/R2 检测（`test/chat.test.js`、`test/silent-loss.test.js`）
   - 覆盖网络中继防伪造/TTL/校验和/ICMP 与 SSE 限流清理（`test/overlay.test.js`、`test/overlay-stream.test.js`）
   - 统一 AI 人设、未授权成员发言隔离与工具白名单（`test/ai-characters.test.js`、`test/ai-models.test.js`）

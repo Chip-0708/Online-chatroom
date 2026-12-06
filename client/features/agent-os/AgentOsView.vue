@@ -141,6 +141,16 @@ function metadata(n) {
   return [['HOST', m.host], ['OS', m.os], ['ARCH', m.arch], ['ROLE', m.role], ['REGION', m.region],
     ['TAILSCALE', m.tailscaleIp], ['GPUs', m.gpus?.join(' · ')]].filter(([, value]) => value)
 }
+function milliseconds(value) {
+  if (!Number.isFinite(value)) return '—'
+  return value < 1000 ? `${Math.round(value)} ms` : `${(value / 1000).toFixed(1)} s`
+}
+
+function coalescing(stats) {
+  const requests = (stats?.misses ?? 0) + (stats?.coalesced ?? 0)
+  return requests ? `${Math.round((stats.coalesced ?? 0) / requests * 100)}%` : '—'
+}
+
 function heartbeat(value) {
   const stamp = typeof value === 'number' ? (value < 1e12 ? value * 1000 : value) : Date.parse(value)
   if (!Number.isFinite(stamp)) return '未知'
@@ -227,6 +237,14 @@ async function invoke() {
             <div class="metric"><span>LOAD</span> {{ n.metrics?.load?.map(v => v.toFixed(2)).join(' / ') || '—' }}</div>
             <div class="metric"><span>JOBS</span> {{ n.metrics?.activeJobs ?? '—' }}</div>
           </div>
+          <dl class="transport-health" aria-label="节点调用与心跳指标">
+            <dt>心跳范围</dt><dd>{{ milliseconds(n.heartbeatIntervalMs) }} – {{ milliseconds(n.maxHeartbeatMs) }}</dd>
+            <dt>调用耗时 EWMA</dt><dd>{{ milliseconds(n.callDurationEwmaMs) }}</dd>
+            <dt>进行中调用</dt><dd>{{ n.inflightCalls }}</dd>
+            <dt>熔断状态</dt><dd :data-circuit="n.circuitState">{{ n.circuitState }}</dd>
+            <dt>缓存命中</dt><dd>{{ n.cacheStats?.hits ?? 0 }}</dd>
+            <dt>Singleflight 合并</dt><dd>{{ n.cacheStats?.coalesced ?? 0 }} · {{ coalescing(n.cacheStats) }}</dd>
+          </dl>
           <div class="heartbeat">最近心跳 <span>{{ heartbeat(n.lastSeen) }}</span></div>
           <div v-if="n.capabilities.length" class="chips"><span v-for="cap in n.capabilities" :key="cap" class="cap tag">{{ cap }}</span></div>
           <div v-if="n.tools.length" class="tools"><button v-for="t in n.tools" :key="t.name" type="button" :title="t.description" :disabled="busy" @click="pickTool(n, t)"><span aria-hidden="true">›</span> {{ t.name }}</button></div>
@@ -334,6 +352,11 @@ async function invoke() {
 .track i { display: block; height: 100%; background: var(--text); }
 .meter:nth-child(2) .track i { background: var(--muted); }
 .heartbeat { font-size: .75rem; }
+.transport-health { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .25rem .8rem; align-items: baseline; font-size: .75rem; }
+.transport-health dt { color: var(--muted); }
+.transport-health dd { margin: 0; font-family: var(--font-mono); text-align: end; }
+.transport-health [data-circuit="open"] { color: var(--error); }
+.transport-health [data-circuit="half-open"] { color: var(--amber); }
 
 .console .tools button { font: .78rem var(--font-mono); padding: .4rem .55rem; background: var(--bg); }
 .tools button span { color: var(--text); }
