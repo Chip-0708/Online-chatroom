@@ -127,16 +127,16 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
     }
     let conversationId = PUBLIC_CONVERSATION
     let recipient = null
+    let recipientSession = null
 
     if (to !== null) {
       if (typeof to !== 'string' || to === user.id) {
         throw new ChatError('INVALID_RECIPIENT', '请选择要私聊的用户。')
       }
-      recipient = online.get(to)
-      if (!recipient?.isOpen()) {
-        throw new ChatError('RECIPIENT_OFFLINE', '对方已离线，消息未发送。')
-      }
-      conversationId = privateConversationId(user.id, recipient.user.id)
+      recipientSession = online.get(to)
+      recipient = recipientSession?.user ?? accounts.findUser(to)
+      if (!recipient) throw new ChatError('INVALID_RECIPIENT', '找不到这个用户。')
+      conversationId = privateConversationId(user.id, recipient.id)
     }
 
     const repliedTo = resolveReply(conversationId)
@@ -146,14 +146,14 @@ export function createChat(accounts, models = createModels(), { agentLog, relay 
         messageId: randomUUID(),
         conversationId,
         sender: user,
-        recipient: recipient?.user ?? null,
+        recipient,
         text,
         sentAt: new Date().toISOString(),
         ...(repliedTo && { replyToId }),
       },
     }
     if (chatCommands.some((module) => module.onChatCommand(session, event.message))) return
-    const participants = recipient ? [session, recipient] : [session]
+    const participants = recipientSession ? [session, recipientSession] : [session]
     function broadcast(update) {
       const recipients = recipient ? participants : online.values()
       for (const target of recipients) if (target.isOpen()) target.send(update)

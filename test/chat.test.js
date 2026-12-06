@@ -75,10 +75,16 @@ test('三个覆盖网络节点完成注册登录、私聊、群聊及异常断�
   assert.ok(Date.now() - killedAt < 2_000, `${Date.now() - killedAt} ms`)
   assert.ok(overlay.server.relay.snapshot().stats.icmp > 0)
   assert.deepEqual(presence.users.map(({ name }) => name), ['Alice', 'Carol'])
-  assert.equal((await alice.request('send', { to: bobUser.id, text: '离线消息' })).code, 'RECIPIENT_OFFLINE')
+  assert.equal((await alice.request('send', { to: bobUser.id, text: '离线消息' })).ok, true)
+  const offlineEcho = await alice.waitFor(containsMessage('离线消息'))
+  assert.equal(offlineEcho.message.recipient.id, bobUser.id)
+  assert.equal(carol.events.some(containsMessage('离线消息')), false)
+  assert.equal((await alice.request('send', { to: 'not-a-user', text: '无效消息' })).code, 'INVALID_RECIPIENT')
   assert.equal((await carol.request('send', { to: null, text: '连接正常' })).ok, true)
   await alice.waitFor(containsMessage('连接正常'))
   assert.deepEqual(await login(duplicate, 'Bob'), bobUser)
+  const recovered = duplicate.events.filter((event) => event.type === 'history').flatMap((event) => event.messages)
+  assert.ok(recovered.some((message) => message.messageId === offlineEcho.message.messageId))
 })
 
 test('重启服务端后账号与授权范围内的消息仍可读取，正常退出立即清理在线状态', { timeout: 60_000 }, async (t) => {

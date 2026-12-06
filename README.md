@@ -180,7 +180,7 @@ cp deploy/nginx.conf /etc/nginx/conf.d/lain.candlest.cc.conf && nginx -t && syst
 
 1. 在三个浏览器窗口（或手机、平板、电脑各一台）打开网页，分别注册并登录 `Alice`、`Bob`、`Carol`。账号支持 3–20 位字母、数字或下划线，密码为 8–128 个字符。三个窗口左下角显示各自的覆盖网络地址。
 2. Alice 在公共聊天室发送消息，三个窗口各显示一条。Alice 点击在线用户 Bob 并发送私聊，Bob 左栏出现 Alice 的私聊，Carol 收不到这条消息。
-3. **异常断线**。结束 Bob 的浏览器进程，Alice 和 Carol 的在线列表在 1 秒内移除 Bob（ICMP）；改为断开 Bob 所在设备的网络时，约 20 秒内移除（keepalive / R2）。两种情况下 Alice 和 Carol 仍能在公共聊天室收发消息。Alice 此时向 Bob 私聊会收到离线提示，草稿会保留。正常退出登录时在线列表立即更新。
+3. **异常断线**。结束 Bob 的浏览器进程，Alice 和 Carol 的在线列表在 1 秒内移除 Bob（ICMP）；改为断开 Bob 所在设备的网络时，约 20 秒内移除（keepalive / R2）。两种情况下 Alice 和 Carol 仍能在公共聊天室收发消息。Alice 此时可以向 Bob 发送私聊，Bob 重新登录后会收到消息。正常退出登录时在线列表立即更新。
 4. 重启服务端，已有账号可以直接登录。
 5. **@Agent 任务**。Alice 和 Bob 点击公共聊天室头部的授权按钮，Carol 不授权。三人各发几条带任务的消息，例如「周五前交报告，文档我来写」「我负责录屏，明天完成」。Alice 发送 `@若叶睦 总结一下刚才的待办`。输入框上方显示睦正在回复以及已调用的工具。三个窗口都收到睦的回复，内容包括摘要、待办和「有人没授权」。展开回复下方的「工具调用记录」，可以看到 `read_chat_history → list_todos → create_todo → post_message`，其中 `read_chat_history` 结果里的 `hidden` 为 1。服务端终端和 `data/agent-tool-calls.jsonl` 中有同样的记录。
 6. **Agent 节点**。在另一台机器以 Alice 的账号启动 Agent 节点。Alice 左栏出现「我的节点」，点击后发送「看看 <节点名> 的状态」，工具调用记录中出现 `list_nodes → call_node_tool → post_message`，结果来自该机器。Bob 询问同一节点时，`list_nodes` 返回空列表。

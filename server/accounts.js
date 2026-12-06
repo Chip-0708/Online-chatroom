@@ -30,6 +30,7 @@ export function openAccounts(path) {
   `)
 
   const find = database.prepare('SELECT * FROM accounts WHERE name = ?')
+  const findById = database.prepare('SELECT id, name FROM accounts WHERE id = ?')
   const insert = database.prepare(`
     INSERT INTO accounts (id, name, salt, password_hash)
     VALUES (?, ?, ?, ?) ON CONFLICT(name) DO NOTHING
@@ -65,6 +66,10 @@ export function openAccounts(path) {
         return null
       }
       return { id: account.id, name: account.name }
+    },
+
+    findUser(id) {
+      return findById.get(id) ?? null
     },
 
     saveMessage(message) {
