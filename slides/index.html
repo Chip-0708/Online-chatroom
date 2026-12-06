@@ -887,7 +887,7 @@ Runtime = 工具调用循环(Model, Persona, Tools, max 6 steps) → ai:agent �
         <div class="card accent-red">
           <h3>二次确认机制与三层安全边界</h3>
           <ul>
-            <li><strong>节点内确认闭环（不改服务端）</strong>：写操作首次调用不执行，返回 <code>{ needs_confirmation: true, token, summary }</code>；模型向用户转述摘要，用户确认后携带<strong>一次有效、2 分钟过期、绑定参数</strong>的 <code>token</code> 再次调用才执行。</li>
+            <li><strong>聊天内确认</strong>。发起者点击操作卡片后，服务端提交同一节点和参数。节点验证一次性凭据及两分钟有效期，再执行并返回结果。</li>
             <li><strong>所有者硬隔离</strong>：节点归属专用管理员账号，其他用户调用 <code>list_nodes</code> 返回空列表。</li>
             <li><strong>OS 级最小权限</strong>：专用低权限系统用户 + 精确 sudoers（仅放行白名单 <code>systemctl restart</code> / <code>journalctl</code>）；白名单 <code>/opt/lain-ops/allowlist.json</code> 明确排除 <code>lain.service</code> 与 <code>sshd</code>；<strong>不提供任意 shell 工具</strong>。</li>
           </ul>
@@ -954,7 +954,7 @@ Runtime = 工具调用循环(Model, Persona, Tools, max 6 steps) → ai:agent �
     <div class="slide-head">
       <div>
         <div class="slide-tag">10 / Live Screenshots · Topology &amp; Ops</div>
-        <h2 class="slide-title">演示截图：实时网络拓扑与 bt 服务器运维</h2>
+        <h2 class="slide-title">演示截图：实时网络拓扑与聊天内节点确认</h2>
       </div>
       <div class="slide-num">11 / 14</div>
     </div>
@@ -970,13 +970,13 @@ Runtime = 工具调用循环(Model, Persona, Tools, max 6 steps) → ai:agent �
           <div class="shot-caption"><span>实时拓扑与逐包统计</span><code>docs/shots/b-topology.png</code></div>
         </div>
         <div class="shot-slot" style="min-height:280px;">
-          <img src="../docs/shots/d-ops-confirm.png" alt="bt 服务器运维与二次确认" style="height:245px;" onerror="this.parentElement.classList.add('missing')" />
+          <img src="../docs/shots/course-node-confirm.png" alt="三客户端中的节点操作确认" style="height:245px;" onerror="this.parentElement.classList.add('missing')" />
           <div class="shot-placeholder" style="min-height:245px;">
             <strong>[ 截图占位 · 工作线 D ]</strong>
-            <span>bt 运维闭环：list_services → service_logs → restart_service 二次确认 token 执行</span>
-            <code>docs/shots/d-ops-confirm.png</code>
+            <span>发起者在聊天流确认隔离节点操作</span>
+            <code>docs/shots/course-node-confirm.png</code>
           </div>
-          <div class="shot-caption"><span>分布式 Agent OS &amp; 二次确认</span><code>docs/shots/d-ops-confirm.png</code></div>
+          <div class="shot-caption"><span>分布式 Agent OS &amp; 二次确认</span><code>docs/shots/course-node-confirm.png</code></div>
         </div>
         <div class="shot-card">
           <img src="../docs/shots/e-research.png" alt="Multi-Agent Deep Research 深度研究工作台" style="height:245px;" onerror="this.parentElement.classList.add('missing')" />
@@ -987,9 +987,7 @@ Runtime = 工具调用循环(Model, Persona, Tools, max 6 steps) → ai:agent �
           <div class="shot-caption"><span>Multi-Agent 深度研究与核验</span><code>docs/shots/e-research.png</code></div>
         </div>
       </div>
-      <p style="margin:0; font-size:13px; color:var(--dim); font-family:var(--mono);">
-        提示：将工作线 B、D 验收截图命名为 <code>docs/shots/b-topology.png</code> 与 <code>docs/shots/d-ops-confirm.png</code> 即可自动呈现。
-      </p>
+
     </div>
     <div class="slide-foot">
       <span>对应录屏分镜 S03 / S04 / S07</span>

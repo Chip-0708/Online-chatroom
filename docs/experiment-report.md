@@ -1,6 +1,6 @@
 # 实验说明文档：WIRED // lain — 基于用户态 TCP 覆盖网络的分布式 Agent OS 与多智能体聊天系统
 
-> 线上演示地址：https://lain.candlest.cc  
+> 本报告中的课程验收画面来自 `ylubu` 上的隔离实例。
 > 演示稿：`slides/index.html`（零依赖浏览器直接打开放映，按 `F` 全屏、`P` 导出 PDF）  
 > 15 分钟录屏分镜：`docs/demo-script.md`
 
@@ -21,13 +21,13 @@
 
 3. **自发现分布式 Agent OS（借鉴 Claw Orchestrator & PhyAgentOS）**：
    - 任意主机（阿里云 `bt` 运维服务器、实验室 `ylubu`、H100 Slurm 计算集群 `utopai-m1`、本地 Mac/Tailscale 节点）均可作为无公网 IP 依赖的 Agent 节点接入覆盖网络，自动探测本机能力标签（`capabilities`）与硬件/网络元数据（`meta`），定时通过 `node:heartbeat` 上报负载、内存与 GPU 指标。
-   - 支持按节点名精确调用或按能力标签（`discover_nodes` / `call_node_tool`）自动路由到最健康节点；所有高风险操作（重启 `bt` 服务、提交 H100 DiT/WAM/VLA Slurm 作业、创建定时任务）均在节点内部执行 **一次性、2 分钟过期、与参数强绑定的二次确认 Token 机制**，并硬编码禁止重启 `lain.service` 与 `sshd`。
+   - 支持按节点名精确调用或按能力标签（`discover_nodes` / `call_node_tool`）自动路由到最健康节点；所有高风险操作（重启 `bt` 服务、提交 H100 DiT/WAM/VLA Slurm 作业、创建定时任务）均在节点内部执行 **一次性、2 分钟过期、与参数强绑定的二次确认 Token 机制**，并硬编码禁止重启 `lain.service` 与 `sshd`。聊天与管理面板使用同一确认入口。节点返回的凭据保存在服务端，发起者通过操作卡片确认并接收回执。
 
 4. **Multi-Agent Deep Research 引擎（`server/features/research.js`）**：
    - 实现四阶段多智能体编排闭环：**Planner（课题拆解）→ Parallel Researcher Swarm（并发检索 alphaXiv/arXiv、GitHub、HuggingFace 与在线覆盖网络节点）→ Critic/Verifier（事实与引用核验，必要时触发 1 轮 Bounded Replanning）→ Synthesizer（结构化报告生成与一键摘要广播回聊天室）**。
 
 5. **原创 Wired / Lain 视觉与多模态语音交互**：
-   - 参照终端与“Wired”网络美学设计原创深色 UI（不使用任何原作素材），登录页实时渲染真实 `Rustack.wasm` 加载 → 租约分配 → TCP 链路就绪启动序列；左栏集成「网络拓扑」「Agent OS」「深度研究」三大可视化工作台与「按住说话 / 语音朗读」扩展。
+   - 暖纸白为默认主题，支持暖炭黑切换。登录页显示实际的 WASM 加载、覆盖网租约与 TCP 状态。节点、拓扑与研究历史集中在管理面板，消息输入和朗读功能位于聊天室。
 
 ---
 
@@ -60,14 +60,17 @@
 
 ### 1. 登录页真实入网启动序列与响应式群聊
 ![登录页](shots/a-login-desktop.png)
-![群聊与若叶睦工具调用记录](shots/a-chat-desktop.png)
+![三客户端群聊与若叶睦工具调用记录](shots/course-chat-agent.png)
 ![多 AI 协作室](shots/a-airoom-desktop.png)
 
 ### 2. 覆盖网络实时拓扑（SSE 逐包可视化）
 ![实时拓扑](shots/b-topology.png)
 
 ### 3. 分布式自发现 Agent OS 与高危操作二次确认
-![Agent OS 二次确认](shots/d-ops-confirm.png)
+![发起者看到待确认操作](shots/course-node-confirm.png)
+![原卡片更新为已完成并展示节点回执](shots/course-node-result.png)
+
+本次使用三个独立浏览器会话、内存账号数据库、本地演示模型及隔离节点 `demo-lab`。验收操作更新该节点内的演示状态，并返回版本号 `1`。录屏展示中继链路关闭后在线人数由 3 变为 2，重连后恢复为 3。静默断网由自动化测试单独覆盖。
 
 ### 4. Multi-Agent Deep Research 深度研究与 Critic 核验
 ![深度研究工作台](shots/e-research.png)
@@ -79,11 +82,11 @@
 ### 1. 自动化测试套件（全量通过）
 执行命令：`source ~/.cargo/env && npm run build && npm test && npm run test:rust`
 
-- **Node.js 集成与单元测试**覆盖：
+- **Node.js 集成与单元测试**：**68 / 68 通过**，覆盖：
   - 基础聊天、私聊隔离、异常断线与静默断网 20s Keepalive/R2 检测（`test/chat.test.js`、`test/silent-loss.test.js`）
   - 覆盖网络中继防伪造/TTL/校验和/ICMP 与 SSE 限流清理（`test/overlay.test.js`、`test/overlay-stream.test.js`）
   - 统一 AI 人设、未授权成员发言隔离与工具白名单（`test/ai-characters.test.js`、`test/ai-models.test.js`）
-  - 分布式 Agent OS 能力自发现、心跳健康路由、生态工具与 Slurm 二次确认防注入（`test/agent-os.test.js`、`test/agent-nodes.test.js`）
+  - 分布式 Agent OS 能力自发现、心跳健康路由、生态工具、聊天内确认、跨账号拒绝、重复请求、过期与节点重连（`test/agent-os.test.js`、`test/agent-nodes.test.js`）
   - `bt` 服务器运维白名单、硬编码禁止 `lain.service`/`sshd` 与确认 Token 绑定（`test/ops-tools.test.js`）
   - Multi-Agent Deep Research 四阶段流转、Bounded Replanning、离线降级、取消中止及群聊研究命令的发布、参数校验和所有者隔离（`test/research.test.js`）
   - 32 KiB 语音分块重组、超限/乱序/未登录拒绝与 Rustack 端到端传输（`test/voice-feature.test.js`）
