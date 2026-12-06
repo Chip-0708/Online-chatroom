@@ -266,8 +266,9 @@ test('云端模型：执行多次工具调用，参数错误记录为失败，�
   }
   const { join, send } = await setup(t, models)
   const alice = await join('Alice')
+  await send(alice, null, '@若叶睦 有一条必须经工具读取的历史', 'unavailable')
   await send(alice, null, '@若叶睦 看看大家说了什么', 'mock')
-  const run = await alice.session.waitFor(agentDone)
+  const run = await alice.session.waitFor((event) => agentDone(event) && event.status === 'done')
   assert.equal(run.status, 'done')
   assert.deepEqual(run.steps.map((step) => [step.name, step.status, step.origin]), [
     ['read_chat_history', 'ok', 'model'],
@@ -278,6 +279,8 @@ test('云端模型：执行多次工具调用，参数错误记录为失败，�
   assert.equal(requests.length, 3)
   assert.deepEqual(requests[0].tools.map((tool) => tool.function.name), ['read_chat_history', 'create_todo', 'list_todos', 'list_nodes', 'discover_nodes', 'call_node_tool', 'post_message'])
   assert.match(requests[0].messages[0].content, /若叶睦/)
+  assert.doesNotMatch(JSON.stringify(requests[0].messages), /必须经工具读取的历史/)
+  assert.match(requests[2].messages.find((message) => message.tool_call_id === 'a').content, /必须经工具读取的历史/)
   const toolMessages = requests[2].messages.filter((message) => message.role === 'tool')
   assert.deepEqual(toolMessages.map((message) => message.tool_call_id), ['a', 'b', 'c'])
   const reply = await alice.session.waitFor((event) => event.type === 'message' && event.message.sender.id === MUTSUMI.id)

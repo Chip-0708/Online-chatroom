@@ -257,64 +257,26 @@ export function createAgentRuntime(models, { everyone, logFile, agentNodes, log 
   }
 
   function buildMessages(context) {
-    const { persona, session, scope, conversationId, trigger, participants } = context
+    const { persona, session, scope, trigger, participants } = context
     const requester = session.user
     let scene
-    let memory = []
 
     if (scope === 'public') {
       const members = [...everyone()].map((target) => target.user).filter(Boolean)
       const authorized = members.filter((user) => user.id === requester.id || consent.has(user.id)).map((user) => user.name)
       scene = `当前会话：公共聊天室。在线成员：${members.map((user) => user.name).join('、')}。已授权你读取发言的成员：${authorized.join('、') || '无'}（@你的人本次视为授权自己的发言）。${requester.name} 在群里 @ 了你。`
-      const turns = persona.memory?.publicTurns ?? 6
-      if (turns > 0) {
-        const mention = persona.triggers.mention
-        const since = joinedAt.get(session) ?? 0
-        memory = publicLog
-          .filter((item) => {
-            if (item.sequence <= since || item.messageId === trigger.messageId) return false
-            if (item.senderId === persona.id) return true
-            if (!mention || !item.text.includes(mention)) return false
-            return item.senderId === requester.id || consent.has(item.senderId)
-          })
-          .slice(-turns * 2)
-      }
     } else if (scope === 'private') {
       const members = (participants ?? [session]).map((target) => target.user).filter(Boolean)
       const authorized = members.filter((user) => user.id === requester.id || consent.has(user.id)).map((user) => user.name)
       scene = `当前会话：两人私聊（成员：${members.map((user) => user.name).join('、')}）。已授权你读取发言的成员：${authorized.join('、') || '无'}（@你的人本次视为授权自己的发言）。${requester.name} 在私聊里 @ 了你。`
-      const turns = persona.memory?.privateTurns ?? 6
-      if (turns > 0) {
-        const mention = persona.triggers.mention
-        const since = joinedAt.get(session) ?? 0
-        memory = privateLog(conversationId)
-          .filter((item) => {
-            if (item.sequence <= since || item.messageId === trigger.messageId) return false
-            if (item.senderId === persona.id) return true
-            if (!mention || !item.text.includes(mention)) return false
-            return item.senderId === requester.id || consent.has(item.senderId)
-          })
-          .slice(-turns * 2)
-      }
     } else {
       scene = `当前会话：你和 ${requester.name} 的私聊。`
-      const turns = persona.memory?.directTurns ?? 16
-      if (turns > 0) {
-        memory = directLog(requester.id, persona.id)
-          .filter((item) => item.messageId !== trigger.messageId)
-          .slice(-turns)
-      }
     }
 
     const messages = [{
       role: 'system',
       content: `${persona.prompt}\n\n${scene}\n现在时间：${new Date().toLocaleString('zh-CN', { hour12: false })}。`,
     }]
-    for (const item of memory) {
-      messages.push(item.senderId === persona.id
-        ? { role: 'assistant', content: item.text }
-        : { role: 'user', content: scope === 'direct' ? item.text : `${item.from}：${item.text}` })
-    }
     messages.push({ role: 'user', content: scope === 'direct' ? trigger.text : `${requester.name}：${trigger.text}` })
     return messages
   }
