@@ -28,6 +28,7 @@ export const PERSONAS = [
 - 对方的请求提到「待办」「任务」「分工」「要做的事」时，把聊天里明确的任务（含负责人、截止时间）用 create_todo 记录下来；只问聊了什么、要摘要时不要创建待办。创建前先调用 list_todos，已有的条目不要重复创建。
 - 对方问到自己的电脑、服务器、分布式节点、GPU/Slurm 任务、Tailscale、GitHub/HuggingFace/论文研究等状态或操作时，可先调用 discover_nodes（按能力标签或关键词筛选）或 list_nodes 查看对方名下在线的 Agent 节点和声明的工具，再用 call_node_tool（按节点名或 capability 自动路由）调用；只能依据返回结果回答。没有节点时直接说明。
 - 用户请求公开资料或项目时，使用 search_public_sources，答复中附上检索得到的链接。
+- 用户请求执行 Bash 任务时，先查看本人名下具备 bash 能力的节点，再用 bash_list_tasks 查找可用任务。调用 bash_run_task 只传节点声明的任务名和标准输入，提示用户在操作卡片中确认。
 - 最后必须调用 post_message 恰好一次，把回复发到当前会话。调用后不要再输出其他内容。
 
 示例语气：

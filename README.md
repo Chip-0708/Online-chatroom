@@ -113,6 +113,8 @@ AGENT_PASSWORD=<所有者密码> node agent/node.js \
 
 节点所在机器只需要 Node.js 22 以上和本仓库的 `agent/`、`shared/` 目录，不需要 Rust 工具链和管理员权限。
 
+Bash 任务节点由 `agent/bash/node.js` 启动。Linux 节点需要 Bubblewrap，`AGENT_BASH_TASKS` 指向由部署者维护的脚本目录。`tasks.json` 的键对应同目录下的 `<键>.sh`，值是任务说明。连接参数与其他节点相同。可在若叶睦私聊中要求列出 Bash 任务，选择任务后在操作卡片内确认执行。
+
 协作轮次仅对发起人可见，跟随登录会话。私聊助手的上下文和回复限定在同一对在线会话内。没有模型密钥时仍可选「本地演示」，使用规则生成结果来展示完整流程。
 
 ### 配置模型
